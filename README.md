@@ -1,50 +1,297 @@
-# Bending Sandbox
+# Grudge Casting Abilities (Three.js)
 
-An Avatar-inspired elemental bending sandbox built with **Three.js**, **Vite** and hand-written
-**GLSL**. Draw a path on the ground with the mouse, release, and a Fire, Water, Earth or Air
-ability travels that spline and detonates at the end. Every visual parameter is editable at
-runtime through an in-game VFX editor, and the settings can be saved as presets.
+**Warlords-era lab** for Grudge Studio: Toon RTS hero, DRC combat, catalog weapon skills, elemental path cast + linear skillshots, three-layer terrain, windsurf ride, and production skill/VFX authoring before fleet ship.
 
-The same gesture has a second meaning. Switch to **walk mode** and the drawn path is not cast but
-*ridden*: the avatar leaps onto the head of the stroke, folds into the meditation pose on a
-spinning ball of air and rides the path to its end, banking into every turn.
+**Repo:** [MolochDaGod/CastingAbilitiesThreeJS](https://github.com/MolochDaGod/CastingAbilitiesThreeJS)  
+**Live (control plane):** [casting.grudge.studio](https://casting.grudge.studio) — dev → production lab  
+**Weapon skill DO:** [weapon-skills.grudge-studio.com](https://weapon-skills.grudge-studio.com/api/health)  
+**Live (Vercel):** [casting-abilities-threejs.vercel.app](https://casting-abilities-threejs.vercel.app)  
+**Lab contract:** `/api/v1/casting-lab-contract.json` · SDK `import … from 'casting-abilities/sdk'`  
+**API/DB:** same-origin `/api/*` → Railway `grudge-api` → Postgres · `docs/CASTING_DEPLOY_ENV_SSOT.md`  
+**Skills DO:** `docs/WEAPON_SKILL_DO_SSOT.md`  
+**SSOT index:** `docs/SSOT_INDEX.md` · **SDK export:** `docs/CASTING_SDK_EXPORT_SSOT.md`  
+**Team:** Vercel `grudgenexus` · project `casting-abilities-threejs`
+
+### Hosts
+
+| Host | Role |
+|------|------|
+| `casting.grudge.studio` | **Primary lab** — equip / promote / handoff |
+| `weapon-skills.grudge-studio.com` | CF Worker + Durable Object (CNAME live) |
+| `casting-abilities-threejs.vercel.app` | Project hostname |
+| `casting.grudge-studio.com` | Legacy (optional) |
 
 ---
 
-## Quick start
+## Stack (fleet package gate)
 
-```bash
-npm install
+| Package | Role |
+|---------|------|
+| `three` ^0.185 | **Vanilla** scene graph · GLTF · AnimationMixer · Draco + Meshopt + KTX2 |
+| `@dimforge/rapier3d-compat` ^0.19 | Ground heightfield + human CCT (SI capsule) |
+| `xstate` | Player activity machine |
+| VFX beauty | [vfxgrudge.puter.site](https://vfxgrudge.puter.site/) → `src/vfx/VfxDirector.js` |
+
+**Not R3F** — this lab is vanilla Three + Vite. Forge uses R3F elsewhere.  
+**Engine / deploy / client handoff:** `docs/ENGINE_DEPLOY_SSOT.md`  
+**Dev:** `npm run dev` · **Prod:** `npm run deploy:prod` (build + `vercel --prod`)
+
+**Do not** reintroduce Mixamo FBX as play, Meshy heroes, dual mixers, dual physics, dual cameras, dual Draco loaders, or OrbitControls writing mid-TPS combat.
+
+### Render layers vs terrain L0–L3 (not the same)
+
+| System | Meaning |
+|--------|---------|
+| `LAYER` WORLD/VFX/DISTORTION/CONTACT | Three.js camera bits (`src/core/Layers.js`) |
+| `TERRAIN_LAYER` L0–L3 | Map authoring labels only |
+| Dummy overhead bars | HTML (`OverheadNameplates`) — not a second 3D layer |
+
+### Spell SFX (no death moan on cast)
+
+Default cast = `cast_ramp` · land = `impact_magic` a/b/c.  
+`cast_chant` (blood shaman) only for explicit blood/void skill ids.
+
+### Fishing profession (3D harvest)
+
+**Start:** equip `t0-fishing-pole` (`?t0=t0-fishing-pole`) or **Shift+F** · **RMB** aim · **LMB** cast lure · **S/RMB** snag · **wheel** reel/slack · **LMB/RMB** move Palworld bar zone.
+
+Doc: `docs/FISHING_PROFESSION_SSOT.md` · assets `public/models/fish/` · UI `public/ui/fishing/`
+
+### Gameplay + UX gates (must pass)
+
+After boot: feet on heightfield · one mixer + anim state · Fortnite **shoulder TPS** (5.5–6 m, Orbit off in combat) · weapon skills · loco/physics · HUD.
+
+```js
+window.__gameplayGates  // { ok, summary, gates[] }
 ```
 
-```bash
-npm run dev
+Doc: `docs/GAMEPLAY_UX_GATES_SSOT.md` · code `src/core/gameplayGates.js`  
+Camera: combat = TPS shoulder; equip/builder = orbit; focus = tighter 5.5 m.
+
+### VFX Studio (singular skill authoring shell)
+
+**Toggle:** **V** / HUD **VFX** · `src/ui/vfxStudio/VfxStudio.js`  
+**Doc:** `docs/SKILL_AUTHORING_STUDIO_SSOT.md` · map `src/config/skillAuthoringSSOT.js`
+
+Tabs: **Pipeline · Skill · Delivery · VFX · Linear · Samples · Knobs · Export**  
+uMMORPG-shaped (scriptable skill → delivery → effect modules → export).  
+Knobs tab hosts existing lil-gui (`settings.js` live). Samples set meshId + colors.
+
+### Loaders (shared pipeline)
+
+| Decoder | Pin |
+|---------|-----|
+| Draco | `gstatic` versioned **1.5.7** |
+| Meshopt | three `meshopt_decoder` |
+| KTX2 / Basis | `three@0.185.1` basis transcoder · bind after WebGLRenderer |
+
+Code: `src/loaders/gltfPipeline.js` · `AssetLoader` · **one** `sharedGltfLoader()` for weapons / projectiles / equip.  
+Audit: `docs/LOADER_DRACO_KTX2_AUDIT.md` · health: `docs/SYSTEMS_HEALTH_AUDIT.md`
+
+---
+
+## Combat · weapons · VFX (production pattern)
+
+**Product language = weapons** (not free “elements”). Catalog items and staff brands own play.
+
+| Layer | Role |
+|-------|------|
+| Catalog weapons | `t0-weapons` / `master-weapon-prefabs` — equip owns skills + mesh |
+| Catalog skills | `master-weaponSkills` — **never invent skill ids** |
+| Production package | `weaponSkillProduction.js` — anim · VFX · physics · statuses |
+| Statuses | push · freeze · stun · slow · burn · root · knockup (`skillStatusSystem`) |
+| Staff weapons (1–6) | Fire…Arcane brands · path cast pools (`WEAPON_STAFF_IDS`) |
+| **Hold pose residual** | `applyWeaponHoldPose(mixer, gait, kind)` after mixer — see below |
+
+### Weapon hold pose (play equip · same SSOT as Main Panel)
+
+**Canonical source:** ObjectStore `js/grudge6-weapon-hold-pose.js`  
+**Play mirror (keep in sync):** `src/character/weaponHoldPose.js`
+
+After equip (`equipWeaponById` sets `character.weaponHoldKind`), every frame:
+
+```text
+mixer.update(dt)
+→ applyWeaponHoldPose(mixer, this._gait, weaponHoldKind)   // residual on R/L hand
+→ pistol reload overlay (if active — hold residual skipped)
 ```
 
-Then open the URL Vite prints (default <http://127.0.0.1:5173>).
+Wired in `CharacterController.update` · kind from `equippedWeaponRuntime`.  
+**Do not** add a second grip/hold module — extend the ObjectStore SSOT and re-copy.
+
+### Weapon mesh collider (cylinder + 0.02 m pad)
+
+**Doc:** `docs/WEAPON_MESH_COLLIDER_SSOT.md` · **Code:** `src/character/weaponMeshCollider.js`
+
+| Step | Action |
+|------|--------|
+| 1 | Resolve weapon **mesh** (`WeaponAttach` child or kit sword/axe/…) |
+| 2 | Sample verts → principal axis (blade/barrel) |
+| 3 | Cylinder radius = max radial + **0.02 m** pad |
+| 4 | Markers: tip / grip / mid under mesh (ride anim) |
+| 5 | `character.rebuildWeaponVolume()` after equip |
+
+Feeds: **tip trail**, **apex residual projectiles**, **IK grip**, **effects**, **SFX**, **parry** (`weaponVolumeBlocks` / `tryParryBlock`).
+
+### Melee weapon tip · trail · apex residual
+
+| Piece | Module |
+|-------|--------|
+| Tip (mesh cylinder / muzzle) | `CharacterController.getWeaponTip` ← `weaponVolume` |
+| Swing ribbon | `src/vfx/weaponTipTrail.js` · samples tip each frame |
+| Apex (combo hit frame) | `settings.residual.hitFrameDelay` → getsuga + fire blur + physics past blade |
+| Beyond-blade hit | `beyondBladeM` + contact from volume.radius |
+| Knobs | Editor → Melee residual · `settings.residual` |
+
+```text
+equip → rebuildWeaponVolume (mesh cylinder + 0.02 m)
+attack start → tipTrail.beginSwing
+  · each frame: sample tip → ribbon (blur if fireTrail)
+  · at apex: residual from tip+beyondBlade · fire path · physics proj (radius from mesh)
+combo step 2/3 / finisher → new beginSwing (apex per hit)
+parry (C) → open _parryUntil · rebuild volume
+incoming player hit (point) → invuln? cancel · tryParryBlock(point)? cancel dmg/status/push
+  · wired: _onProjectileHit + SkillStatusSystem.applyHit
+```
+| Staff normal | Hotbar **1** + **focus LMB** → shared stream orb |
+| Linear skillshots | ice / thunder / meteor / beam / snare / glacier (`elementalLinearCast`) |
+| Path cast | Fire/Water/Earth/Wind Ability pools (draw stroke under staff weapons) |
+| Mesh delivery | orbs · rocks · freeze nova · bubbles · dual arrows · bullets |
 
 ```bash
-npm run build
+# Full T0 weapon play-stack checklist (mesh · pack · loco · skills · VFX · deploy)
+node scripts/scaffold-t0-weapon-play.mjs --id t0-sword
+# Per-skill production override
+node scripts/scaffold-weapon-skill.mjs --id staff_fire_bolt --weapon STAFF
+# Split multipacks → SI production meshes
+node scripts/split-gd-orbs-and-charge.mjs
+node scripts/split-element-attack-meshes.mjs
 ```
 
-```bash
-npm run preview
-```
+**Agent skill:** `casting-t0-weapon-play` · **Doc:** `docs/T0_WEAPON_PLAY_STACK_SSOT.md`  
+Also: `WEAPON_SKILL_PRODUCTION_SSOT.md` · `T0_WEAPONS_SSOT.md` · `ELEMENTAL_LINEAR_CAST_SSOT.md` · `STAFF_NORMAL_ORBS_CHARGE_SSOT.md`
 
-### Assets
+### Adding a T0 weapon (summary)
 
-Two binary assets are served from `public/` and loaded automatically at boot:
+1. Catalog row exists (`t0-weapons` + prefab) — do not invent ids  
+2. `weaponType` → anim pack (`weaponAnimPack.js`)  
+3. Equip → mesh · pack · hotbar (`equipWeaponById`)  
+4. Scaffold each skill → fill production override  
+5. Projectiles = SI splits only (`public/models/vfx/…`)  
+6. Dual loadout: Weapon 1/2 paperdoll · combat **Tap Q**  
+7. Smoke `?t0=<id>` · deploy Vercel when code/assets change
 
-| File | Purpose |
+### Controls (combat)
+
+| Input | Action |
+|-------|--------|
+| **Tap Q** | Dual weapon loadout swap (Weapon 1 ↔ Weapon 2 · mesh · anim pack · skills) |
+| **Hold Q** | Mode radial (combat ↔ harvest) |
+| **1–4** | Weapon skills (catalog hotbar) |
+| **RMB** | Focus aim (TPS) |
+| **Focus + LMB** | Staff/wand → **slot 1 normal** (orb stream) |
+| **F** | Weapon primary skill |
+| **Hold LMB + drag** | Path cast stroke (non-focus / freeride) |
+| **Alt+Shift+Q/E/R/F/V/G** | Arm linear skillshot (MOBA aim) |
+
+Dodge stays **AA / DD / X** — **Q never dodges**.
+
+---
+
+## Assets (SSOT)
+
+### Character (runtime CDN — not bundled)
+
+| Resource | URL |
 | --- | --- |
-| `public/models/Standing Idle.fbx` | Rigged character **and** its idle animation clip |
-| `public/hdri/spruit_sunrise.hdr` | HDR probe used for image-based lighting and the sky |
+| **Play kit ★** | `https://assets.grudge-studio.com/asset-packs/toon-rts-characters/glb/characters/{human\|barbarian\|elf\|orc\|undead\|dwarf}.glb` |
+| Race atlas (optional) | `https://assets.grudge-studio.com/textures/grudge6/…/*.webp` |
+| Gear presets | `https://assets.grudge-studio.com/api/v1/grudge6-gear-presets.json` |
+| Idle clip | `https://open.grudge-studio.com/anims/baked/magic/standing%20idle.json` |
+| Cast clip | `https://open.grudge-studio.com/anims/baked/magic/standing%201h%20cast%20spell%2001.json` |
+| Walk clip | `https://open.grudge-studio.com/anims/baked/magic/Standing%20Walk%20Forward.json` |
 
-The FBX is a Mixamo export: it contains a skinned mesh plus a single animation stack, so the
-character and the idle clip come from the same file. Its texture paths are absolute local paths
-baked in by the exporting tool and cannot resolve over HTTP; the loader redirects those to a
-neutral placeholder and falls back to a muted cloth tone (see `loaders/AssetLoader.js`).
-Replacing the FBX with a textured one works without code changes — real textures are kept.
+Code: `src/config/grudge6SSOT.js` + `src/config/assets.js`  
+Deploy path: `deployToonPlayKit` (`src/character/toonKitPlay.js`) — bone SI fit, **yaw 0**, mesh_ids equip.
+
+**Not play defaults** (author/lab only): `models/grudge6/races/*_Characters.glb` / `.fbx`
+
+### Windsurf ride (shipped with site)
+
+| Resource | Path |
+| --- | --- |
+| Package GLB | `public/models/ride/windsurf_package.glb` (~11.7 MB) |
+| Hoverboard fallback | `public/models/ride/hoverboard.glb` |
+| IK sockets | `public/models/ride/ride.manifest.json` |
+| IK reference | `public/models/ride/ik-reference.png` |
+
+Live: `https://casting-abilities-threejs.vercel.app/models/ride/…`  
+Code: `HoverboardRide.js` + `RideIK.js` (feet → deck, hands → boom/`sailRail`)
+
+### VFX meshes (shipped splits — SI)
+
+| Pack | Path | Use |
+|------|------|-----|
+| Element orbs | `public/models/vfx/orbs/orb-*.glb` | Staff normal projectiles (gd_orbs split) |
+| Charge shell | `public/models/vfx/charge/staff-charge.glb` | Cast charge (kamehameha bake) |
+| Earth rocks | `public/models/vfx/rocks/rock-0..7.glb` | Nature/earth pull → linear/aimed |
+| Arrows | `public/models/vfx/arrows/arrow-path.glb` · `arrow-loft.glb` | Linear path vs lofted throw/trap |
+| Summons | `public/models/vfx/summons/` | Fire fist / ice shard (legacy heavy) |
+| Skill overrides | `public/skills/production/<id>.json` | Optional per-skill production tweaks |
+
+**Never** load multipack sources whole as projectiles (`*_src.glb` = author only).
+
+### Local only
+
+| Resource | Path |
+| --- | --- |
+| HDRI | `public/hdri/spruit_sunrise.hdr` |
+
+### HUD · Bars pack (shipped)
+
+Product picks from `D:\Games\Models\bars-hud-pack` → `public/hud/bars/`.  
+SSOT: `src/ui/barsHudUi.js` · styles `bars-hud.css` · world plates `OverheadNameplates.js`.
+
+| Role | File |
+|------|------|
+| **Player unit frame** | `unit-frames/unit_frame_009.png` |
+| **Enemy overhead HP** | `overhead/overhead_health_003.png` |
+| **Ally overhead HP** | `overhead/overhead_health_001.png` |
+| **Bar fillers** | `fillers/health_fill_*` · `mana_fill_*` · `stamina_fill_*` |
+
+- Player TL frame = `009` chrome + fillers for HP/MP/STA (CraftPix portrait layers under).  
+- Training dummies / hostiles = world overhead **003** (fill tracks `userData.hp01`).  
+- Ally strip = **001** chrome when party members exist.  
+- CraftPix hotbar / cast bar stay under `public/ui/craftpix/` (complement, not replaced).
+
+### Paperdoll · dual weapons (Main Panel **I**)
+
+No belt / amulet / ring / cloak. Slots:
+
+| Column | Slots |
+|--------|--------|
+| Left | Head · Body · Arms · Legs · Shoulders · **Relic** |
+| Right | **Weapon 1** · **Off 1** · **Weapon 2** · **Off 2** · **Back** · Mount |
+
+Combat **Tap Q** swaps set A ↔ B (`equippedWeaponRuntime.swapWeaponLoadout`).  
+Code: `src/ui/mainPanelSlots.js` · `src/combat/equippedWeaponRuntime.js`.
+
+---
+
+## Terrain (three layers)
+
+| Layer | Role | Code |
+|-------|------|------|
+| **L0** | Height field (one sample) | `IslandHeightfield` · Rapier heightfield |
+| **L1** | Surface ground colors | heightfield mesh |
+| **L2** | Grass + growing forest | `StylizedGrassLayer` · `GrowingForest` |
+| **L3** | Harvest rocks | `DevIslandHarvest` |
+| Water | Ocean sibling | `StageWater` |
+
+Patterns: snakey-locomotion · three-stylized · forestoutline · Rapier terrain.  
+Docs: `THREE_LAYER_TERRAIN_SSOT.md` · `TERRAIN_PHYSICS_SSOT.md`
+
+Aim / path / feet all use **one** `terrain.sample` via `projectToTerrain`.
 
 ---
 
@@ -52,19 +299,78 @@ Replacing the FBX with a textured one works without code changes — real textur
 
 | Input | Action |
 | --- | --- |
-| **Hold left mouse + drag** | Draw a path on the ground |
-| **Release** | Cast the selected element along that path — or ride it, in walk mode |
-| **Right mouse + drag** | Orbit the camera (zoom is locked) |
-| **M** | Switch between **cast** and **walk** mode |
-| **1 / 2 / 3 / 4** | Fire / Water / Earth / Air |
-| **Q / E** | Cycle elements |
-| **G** | Show/hide the VFX editor |
-| **C** | Clear all active effects (and cancel a ride) |
-| **P** | Pause / resume the simulation |
-| **T** | Toggle the character between the standing idle and the meditation sit |
-| **H** | Hide the controls panel |
+| **Hold LMB + drag** | Draw path (equip / freeride cast) |
+| **Release** | Cast element — or **windsurf path course** in walk mode |
+| **RMB** | Focus aim (combat) · orbit in equip |
+| **Focus + LMB** | Staff normal (slot 1) |
+| **M** | Cast ↔ **walk** (windsurf vehicle mode) |
+| **Space** (walk, not riding) | Deploy windsurf **vehicle** (frontflip + board) |
+| **E** (mounted) | **Get off** — unparent, remove board, land controller |
+| **WASD** | Land move (DRC) · freeride boat thrust/turn when mounted |
+| **1–4** | Weapon skills (combat) / elements (equip) |
+| **Tap Q** | Combat: swap Weapon 1 ↔ 2 (skills + loco) · Harvest: return combat |
+| **Hold Q** | Mode radial (combat ↔ harvest) |
+| **I** | Inventory / paperdoll (dual weapons · relic · back) |
+| **F** | Weapon primary skill |
+| **G** | VFX editor |
+| **C** | Clear effects / hard cancel ride |
+| **P** | Pause |
+| **H** | Help |
+| **Alt+V/B/F/G/T/C** | Sandbox VFX previews |
+| **Alt+Shift+Q/E/R/F/V/G** | Linear skillshot arm |
 
-Left mouse is reserved for drawing, which is why orbiting is bound to the right button.
+---
+
+## Character + ride stack
+
+- **Loader:** shared glTF pipeline (Draco + Meshopt + KTX2 after renderer bind)  
+- **Clone:** SkeletonUtils / deployToonPlayKit  
+- **Equip:** mesh_ids visibility (`EquipmentManager`) + catalog hand mesh  
+- **Anims:** Bip001 magic + sword_shield packs (Open baked JSON) · **one mixer**  
+- **Combat:** `DrcCombatController` + Rapier CCT + TPS camera + production skills  
+- **Ride vehicle:** walk mode → deploy → **parent under deckCenter** → **RideIK** until **E** get-off → board removed  
+
+```
+[ ] Height ~1.55–2.05 m (bone SI fit)
+[ ] Feet grounded (structural min.y / bone feet), not pelvis-as-feet
+[ ] Toon play GLB only (asset-packs/toon-rts-characters/…)
+[ ] One AnimationMixer; RideIK only while `_rideActive` / mounted
+[ ] windsurf_package.glb 200 on prod + manifest sockets
+[ ] Dismount: vehicle gone + character.restoreFromRide land loco
+[ ] No bare GLTFLoader (use sharedGltfLoader)
+```
+
+---
+
+## Quick start
+
+```bash
+npm install
+npm run dev
+```
+
+```bash
+npm run build
+npm run preview
+```
+
+First boot needs network for race kits + baked clips.
+
+---
+
+## Deploy (Vercel)
+
+```bash
+npm run build
+vercel --prod
+```
+
+Linked project: **casting-abilities-threejs** (`grudgenexus`).  
+`vercel.json`: Vite · `dist` · COOP header.
+
+| What ships in `dist` | What loads at runtime |
+| --- | --- |
+| App JS/CSS, HDRI, **ride GLBs**, `hud/bars/*`, CraftPix UI | Toon RTS kits, atlases, anim JSON (CDN / Open) |
 
 ---
 
@@ -72,251 +378,41 @@ Left mouse is reserved for drawing, which is why orbiting is bound to the right 
 
 ```
 src/
-  abilities/      Ability base class, the four elements, the pooling manager
-  animation/      FBX character loading, material conversion, AnimationMixer,
-                  procedural cross-legged meditation pose (SittingPose.js),
-                  walk mode's leap → ride → dismount sequence (WalkController.js)
-  assets/         Procedural geometry generators (rocks, ground plates, tower, shards)
-  config/         settings.js — the single source of truth for every parameter
-  core/           App, Renderer, CameraRig, Time, Layers, shared frame uniforms
-  effects/        Ribbon builder, cast trail, decals, bursts, lights, shake, flash,
-                  the air scooter the avatar rides in walk mode (AirScooter.js)
-  input/          InputManager (events) and PathDrawer (raycast → spline)
-  loaders/        AssetLoader with a shared LoadingManager
-  materials/      Fire volume / Ocean water / Wind / Rock / Trail / Distortion /
-                  Air scooter materials
-  particles/      GPU particle system + engine and rate emitters
-  postprocessing/ Composer pipeline, grade shader, distortion shader
-  shaders/lib/    Shared GLSL: noise library, common helpers
-  ui/             HUD, lil-gui editor, preset manager, styles
-  utils/          Maths, colour cache, pooling, disposal, shader patching
-  world/          Environment (stage lighting), floor, dust, contact shadows
+  abilities/      Element path-cast Ability pools
+  animation/      CharacterController, WalkController (one mixer)
+  character/      toonKitPlay, RideIK, EquipmentManager, WeaponMeshAttach
+  combat/         DRC, skill production, statuses, delivery, linear plan
+  loaders/        gltfPipeline (Draco/Meshopt/KTX2), AssetLoader
+  config/         settings, assets, grudge6SSOT, worldScale
+  effects/        HoverboardRide, trails, bursts
+  physics/        Rapier world + heightfield
+  skillshot/      Linear skillshots (ice/thunder/meteor/…)
+  ui/             HUD (bars pack + CraftPix), OverheadNameplates, inventory, AdminHub
+  vfx/            VfxDirector, staffOrbVfx, elementAttackVfx
+  world/          IslandHeightfield, grass, forest, StageWater, harvest
+public/
+  models/ride/    windsurf_package.glb + manifest
+  models/vfx/     orbs, charge, rocks, arrows, summons
+  skills/production/  optional skill override JSON
+  hdri/
+docs/             CASTING_LAB · WEAPON_SKILL_PRODUCTION · THREE_LAYER_TERRAIN · LOADER audit …
+scripts/          split orbs/rocks · scaffold-weapon-skill
 ```
 
----
+### Key docs
 
-## How it fits together
+| Doc | Topic |
+|-----|--------|
+| `CASTING_LAB_SSOT.md` | Lab macro map |
+| `WEAPON_SKILL_PRODUCTION_SSOT.md` | Scriptable production skills |
+| `ELEMENTAL_LINEAR_CAST_SSOT.md` | Element × linear merge |
+| `THREE_LAYER_TERRAIN_SSOT.md` | L0–L2 terrain |
+| `LOADER_DRACO_KTX2_AUDIT.md` | Decoder pins · no conflicts |
+| `SYSTEMS_HEALTH_AUDIT.md` | Conflict / forget checklist |
+| `FLEET_ENTRY_DEPLOY_LOADERS_RAYCAST_REVIEW.md` | Entry · deploy · raycast review |
+| `ENTRY_CATCH` (gameopen) | Player start URLs · anti-loop |
 
-### Settings are the API
+### Player entry (fleet)
 
-`src/config/settings.js` holds every tweakable value. Nothing else owns that state: shaders,
-particle systems, lights and post passes *read* those objects every frame. That is what makes
-the editor work with no rebuild — moving a slider changes abilities that are already in flight,
-future casts, the environment and the post stack at once. Preset loading deep-merges *into* the
-same objects so every live binding stays valid.
-
-```js
-import { settings } from './config/settings.js';
-settings.fire.flameHeight = 5;      // visible on the next frame
-settings.global.speed = 0.35;       // slow every element down
-```
-
-### Drawing → spline → ability
-
-`PathDrawer` raycasts the pointer against the ground plane, drops samples closer together than
-`input.minPointDistance` (jitter filter), exponentially smooths the rest, and builds a
-`CatmullRomCurve3`. The same resampled polyline feeds the preview ribbon and the ability, so the
-trail you drew and the path travelled are guaranteed to agree. Strokes shorter than
-`input.minPathLength` are discarded.
-
-`Ability.followPath()` advances by **arc length**, not by curve parameter, so travel speed is a
-true metres-per-second regardless of frame rate or how unevenly the path was drawn.
-
-The path is always drawn on the ground, but an element does not have to crawl along it:
-`Ability.pathHeight(u)` lifts the trajectory, and the head, the trailing window, the dynamic
-light and every particle emission point follow it together. Fire overrides it to fly.
-
-### Walk mode: the same stroke, ridden
-
-`settings.mode` decides what a finished stroke means. In `'casting'` it goes to `AbilityManager`;
-in `'walk'` it goes to `WalkController`, which runs a four-phase sequence over the curve
-`PathDrawer` already built:
-
-| Phase | What happens |
-| --- | --- |
-| `leap` | A parabolic arc from wherever he stands to the head of the path. He turns in the air onto the path's own heading, and at `walk.tuck` of the way through he starts folding into the meditation pose so he arrives already seated. |
-| `ride` | The air ball puffs into existence under him. He follows the curve **by arc length** at `walk.speed` m/s, easing up over `walk.accel` and gliding to a stop over the last `walk.brake` seconds' worth of path. |
-| `dismount` | The ball blows apart, he steps off forward and settles onto the floor. |
-| `idle` | Placement is handed straight back to the idle clip. |
-
-Banking is derived, not authored: the controller tracks how fast the heading is actually swinging
-and rolls the body about its own forward axis in proportion, so tight corners lean hard and
-straights run level. The roll lives on a `tilt` joint underneath the character root, which keeps it
-from fighting the heading for the same rotation.
-
-Drawing a new path mid-ride is allowed — he simply leaps off whatever he is doing onto the head of
-the new one. `walk.returnHome` makes him hop back to where the whole thing started once the path is
-finished; by default he stays at the far end.
-
-### The air scooter
-
-`windball.jpg` (an air scooter, from the show) is the reference, not an asset: the ball is a shader
-sphere, not a texture. `AirScooterMaterial` partitions the sphere into `walk.bands` streamlines of
-constant *longitude + twist × latitude* — the family of curves that spirals from one pole to the
-other — and draws one strand per lane, warped by an fbm field so the strands weave and break up
-instead of reading as a wireframe globe. The pattern rotates about the mesh's local Y axis, which
-`AirScooter` aligns with the rider's side vector, so the swirl rolls the way the ball rolls. On the
-dark stage the arcs come out as the bright part under additive blending, which is the standard
-translation of a light-on-light reference.
-
-Keep `walk.bands` on whole numbers: the longitude coordinate wraps at ±π, so a fractional band
-count leaves a visible seam down one side.
-
-### Fire is a raymarched volume
-
-Fire is not a textured ribbon like earth and air. `VolumetricFireMaterial` renders an
-actual volume: the mesh is only a camera-facing proxy hull around the flight path, and each
-fragment reconstructs the path's local frame from the hull's `aCenter` / `aTangent` attributes,
-fires a ray from the camera and integrates through a density field wrapped around that axis —
-a capsule falloff eroded by three octaves of noise that stream backwards along the path and
-climb with buoyancy, stretched upward so tongues lick off the top.
-
-Emission is radiated as `pow(heat, 2.4)` off a geometric temperature (hot on the axis, cooling
-outward and backward through the wake), which is what blows the core out to white while the
-fringe stays deep red. Soot absorbs, so the cool gas genuinely *occludes* the background instead
-of adding to it — hence premultiplied "over" blending rather than the additive blending the rest
-of the VFX use. The march is clipped by the depth prepass, so the flame is correctly occluded by
-the ground and the character.
-
-`fire.volumeSteps` is the quality/cost dial: 26 samples per pixel costs ~1.3 ms at 960×540.
-
-### Water is a raymarched surface
-
-Water uses the same proxy-hull trick as fire and then does the opposite thing with it.
-A flame is emissive gas, so fire integrates *through* its medium; water has a surface, and
-everything that reads as water happens on it. `OceanWaterMaterial` marches for the first sign
-change of
-
-```
-field(p) = radius(u) * (1 + swell + chop) − distanceToAxis(p)
-```
-
-refines that crossing with four bisections, takes the gradient of the same field as the normal —
-so every ripple in the field is a real ripple in the lighting — and shades the point: Schlick
-fresnel over the HDR probe plus one tight sun glint, a Beer-Lambert depth tint over the
-*analytic* chord through the tube (thin edges stay turquoise, the belly goes deep blue), backlit
-translucency through thin crests, and foam where the swell peaks upward, where a ridged octave
-erodes the surface, and at the silhouette — all broken into cells by a voronoi so it reads as
-bubbles rather than white paint.
-
-The glint and the backlight are aimed with the stage's key light, so the water is lit from where
-the rest of the scene is lit from. The impact lands as a crown of jets, a foam sheet that washes
-outward over wet stone and then drains back into a ring, and expanding surface rings.
-
-`water.volumeSteps` is its quality/cost dial.
-
-### Earth paves the ground, then breaks it
-
-Earth is the one element made of solid geometry rather than shaders. It plays in three beats.
-As the head travels it *paves*: rows of procedural stone plates (`createSlabGeometry`) surface
-flush with the floor in a band `earth.crustWidth` wide, overlapping heavily so the crust reads as
-one continuous slab. A fracture wave then follows the head by `earth.crackDelay` and breaks that
-crust — each plate levers up on its low edge, tips over or drops into the seam, slides apart and
-coughs out dust and chips. The cast ends with a tower (`createTowerGeometry`, an obelisk on a
-stepped plinth) climbing out of the floor while a ring of boulders is shouldered up around its
-base, and everything sinks back after `earth.towerHold`.
-
-Plates, boulders and the tower are three meshes — two `InstancedMesh` and one `Mesh` — sharing
-`RockMaterial`, so all of it casts and receives the scene's cascaded shadows. Each gets its own
-material instance: one material used by both an instanced and a non-instanced mesh compiles two
-program variants and CSM only tracks the uniforms of the last one it saw. `mossAmount` differs
-per instance because the moss term keys off upward-facing normals, which a field of flat ground
-plates would otherwise saturate completely.
-
-### Adding a fifth element
-
-1. Add a settings block in `config/settings.js` and an entry in `ELEMENTS` / `ELEMENT_META`.
-2. Subclass `Ability` and implement `createShaders`, `createParticles`, `onTravel`, `onImpact`,
-   `onFade`.
-3. Register the class in `abilities/AbilityManager.js`.
-4. Add an editor folder case in `ui/Editor.js#_buildElement`.
-
-Everything else — pooling, path following, lights, phases, camera framing — is inherited.
-
-### Particles
-
-`particles/ParticleSystem.js` is a GPU-simulated, instanced-quad system. Motion (velocity,
-gravity, analytic drag, turbulence, vortex swirl), size-over-lifetime, the colour gradient and
-alpha fade are all evaluated in the shader from per-instance attributes; the CPU only ever writes
-spawn data, and only the slots that changed are uploaded. Particles live in a ring buffer, so
-spamming abilities recycles slots instead of allocating. Silhouettes (soft, smoke, streak, leaf,
-rock chip, ring) are procedural — there are no sprite textures anywhere in the project.
-
-### Render pipeline
-
-Per frame:
-
-1. **Depth prepass** — the opaque world into a half-res packed-depth buffer. Every VFX shader
-   samples it for soft intersections, so nothing cuts a hard line into the ground.
-2. **Distortion pass** — meshes on the distortion layer write screen-space UV offsets into a
-   second half-res buffer (heat shimmer, water refraction, air pressure waves).
-3. **Composer** — scene → refraction warp → bloom → tone map (ACES) → grade.
-
-The grade pass folds chromatic aberration, lift/gain/contrast/saturation/temperature, vignette,
-film grain and the impact flash into one resample.
-
-Shadows come from a single directional light whose orthographic shadow camera is re-centred on
-the character each frame and fitted to a 52 m box at 4096² (~1.3 cm/texel). The `three/addons`
-CSM module was tried first and removed: it replaces three's `lights_fragment_begin` chunk
-*globally*, so any material not explicitly registered with it silently loses all directional
-lighting. For a play area this size, one tight cascade is sharper and far less fragile.
-
-Contact shadows are a real render: the character's depth is captured from below into a 256²
-target, blurred twice and projected onto the ground.
-
----
-
-## Editor and presets
-
-Press **G** for the panel. Folders: Presets, Global, Cast trail, the four elements,
-Environment, Post processing, Camera, Character, Walk mode.
-
-- **Global** multipliers scale every element at once (speed, glow, noise, particles, lights,
-  distortion, explosion intensity, camera shake, animation speed, time scale…).
-- **Per element** folders expose the full parameter set for that element — fire's flight height,
-  volume radius/density/soot/raymarch steps and its gradient, water's surge, crest, chop, depth
-  tint, glint and foam, earth's crust width/plate size/crack delay/tower height/shake duration,
-  spiral radius/vortex strength/tornado size, and so on.
-- **Walk mode** holds the mode switch itself plus the leap arc, ride speed and braking, bank
-  angle and response, the air ball's streamlines/twist/turbulence/colours, and its dust and light.
-- **Presets** save to `localStorage`, and can be duplicated, deleted, exported to JSON,
-  imported from JSON, or reset to the shipped defaults.
-
-Presets are plain snapshots of the settings tree, so an exported file is readable and editable
-by hand.
-
----
-
-## Performance notes
-
-- Abilities, decals, bursts and particles are pooled; a warm session allocates almost nothing
-  per frame.
-- Ribbon geometry is pre-allocated once per ability and rewritten in place with partial buffer
-  uploads.
-- The six dynamic point lights are created at boot and parked at zero intensity rather than
-  added and removed — changing the light count forces three to recompile every material.
-- Shadow maps update exactly once per frame even though the scene is rendered several times.
-- `renderer.compileAsync()` runs during boot so the first cast never stutters on shader compile.
-- Pixel ratio is capped at 1.75; the depth and distortion buffers are half resolution.
-
-Live counters (FPS, live particles, draw calls, active abilities) are in the top-right of the HUD.
-
----
-
-## Known rough edges
-
-- The impact bursts read better on Fire and Water than on Earth and Air; the burst shell could
-  use more art direction (it currently reads as a faceted shard at some angles).
-- Water's thickness is an analytic chord through the tube rather than a marched exit point, so
-  the depth tint ignores the wave displacement it is passing through. It is hidden by foam at the
-  crests, but a very slow, very close shot can show the belly reading slightly too shallow.
-- The stage floor is a single flat plane, so it cannot show the fog rolling over uneven ground —
-  the illusion depends on the fog and the backdrop sharing one colour.
-- The heat-distortion buffer is half resolution, so very thin shimmer detail is soft.
-
----
-
-## Licence
-
-Code is provided as-is for the purposes of this project. The bundled HDR probe and the character
-FBX retain their original licences.
+Use Open `PRODUCT_STARTS` / `startUrlForIntent` — not guessed hosts.  
+Library: `open.grudge-studio.com` · create hero: `character.grudge-studio.com/foundry` · cabinets: `grudox.grudge-studio.com/arcade`.

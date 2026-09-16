@@ -1,19 +1,17 @@
-import { Raycaster, Plane, Vector3, CatmullRomCurve3, MathUtils } from 'three';
+import { Raycaster, Vector3, CatmullRomCurve3, MathUtils } from 'three';
 import { settings } from '../config/settings.js';
 import { EventEmitter } from '../utils/EventEmitter.js';
 import { PathTrail } from '../effects/PathTrail.js';
-
-const GROUND_PLANE = new Plane(new Vector3(0, 1, 0), 0);
+import { projectToTerrain } from '../world/terrainGround.js';
 
 /**
  * Turns a mouse drag into a smooth, castable spline.
  *
  * Pipeline:
- *   pointer NDC → raycast onto the ground plane → jitter-filtered sample list
+ *   pointer NDC → terrain ground (mesh / sample) → jitter-filtered samples
  *   → exponential smoothing → CatmullRomCurve3 → uniform arc-length resample.
  *
- * The resampled polyline is what the preview ribbon and the abilities consume,
- * so the visible trail and the ability trajectory are guaranteed to agree.
+ * Ground projection is the same helper as MouseAim — no parallel height math.
  *
  * Emits: `cast` (curve, points, length), `start`, `cancel`.
  */
@@ -32,6 +30,13 @@ export class PathDrawer extends EventEmitter {
 
     this.trail = new PathTrail(240);
     this.active = false;
+    /** performance.now() at begin — hold duration for staff wall/spikes */
+    this._holdStart = 0;
+    /** Last projected point (AOE place on short cancel) */
+    this.lastHit = new Vector3();
+    this._combatMinLength = null;
+    /** @type {import('../world/terrainGround.js').TerrainGround|null} */
+    this.terrain = null;
 
     this._hit = new Vector3();
     this._smoothed = new Vector3();
@@ -41,14 +46,27 @@ export class PathDrawer extends EventEmitter {
     for (let i = 0; i < 320; i++) this.resampled.push(new Vector3());
   }
 
+  /**
+   * Same terrain handle as MouseAim (App sets once).
+   * @param {import('../world/terrainGround.js').TerrainGround|null} terrain
+   */
+  setTerrain(terrain) {
+    this.terrain = terrain || null;
+  }
+
+  /** Combat staff casts allow shorter paths (AOE place). */
+  setCombatMinLength(m) {
+    this._combatMinLength = Number.isFinite(m) ? m : null;
+  }
+
   get object3D() {
     return this.trail.mesh;
   }
 
-  /** Project a pointer position onto the ground plane. @returns {boolean} hit */
+  /** Project pointer onto terrain. @returns {boolean} hit */
   _project(pointer, out) {
     this.raycaster.setFromCamera(pointer, this.camera);
-    return this.raycaster.ray.intersectPlane(GROUND_PLANE, out) !== null;
+    return projectToTerrain(this.raycaster, out, this.terrain);
   }
 
   begin(pointer) {
@@ -56,7 +74,9 @@ export class PathDrawer extends EventEmitter {
     this.samples.length = 0;
     this._smoothed.copy(this._hit);
     this.samples.push(this._hit.clone());
+    this.lastHit.copy(this._hit);
     this.active = true;
+    this._holdStart = performance.now();
     this.trail.hide();
     this.emit('start', this._hit);
   }
@@ -75,6 +95,7 @@ export class PathDrawer extends EventEmitter {
     if (this.samples.length >= input.maxPoints) return;
 
     this.samples.push(this._smoothed.clone());
+    this.lastHit.copy(this._smoothed);
     this._rebuild();
   }
 
@@ -83,16 +104,32 @@ export class PathDrawer extends EventEmitter {
     this.active = false;
 
     const length = this.pathLength();
-    if (this.samples.length < 3 || length < settings.input.minPathLength) {
+    const holdSec = this._holdStart ? (performance.now() - this._holdStart) / 1000 : 0;
+    const minLen =
+      this._combatMinLength != null
+        ? this._combatMinLength
+        : settings.input.minPathLength;
+
+    // Short stroke / tap: still emit cast when combat min allows AOE place
+    if (this.samples.length < 2 || length < minLen) {
       this.trail.hide();
+      if (this.samples.length >= 1 && minLen <= 1.2) {
+        // Synthetic micro-curve at last hit for AOE placement
+        const p = this.lastHit.clone();
+        const a = p.clone().add(new Vector3(0.05, 0.2, 0));
+        const b = p.clone().add(new Vector3(0, 0.5, 0.05));
+        const curve = new CatmullRomCurve3([a, b, p], false, 'catmullrom', 0.5);
+        this.emit('cast', curve, [p], 1, Math.max(length, 0.5), holdSec);
+      } else {
+        this.emit('cancel');
+      }
       this.samples.length = 0;
-      this.emit('cancel');
       return;
     }
 
     const curve = this._buildCurve();
     this.trail.release(); // burn the preview away
-    this.emit('cast', curve, this.resampled, this.resampledCount, length);
+    this.emit('cast', curve, this.resampled, this.resampledCount, length, holdSec);
     this.samples.length = 0;
   }
 

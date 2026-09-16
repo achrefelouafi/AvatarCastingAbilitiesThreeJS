@@ -1,6 +1,15 @@
 import GUI from 'lil-gui';
 import { settings, ELEMENTS, ELEMENT_META, MODES } from '../config/settings.js';
 import { PresetManager } from './PresetManager.js';
+import {
+  EFFECT_KINDS,
+  EFFECT_MESH_IDS,
+  buildActiveKindPrefab,
+  buildEffectPrefab,
+  downloadJson,
+  STRAWBERRY_MODE_PRESETS,
+  applyPrimitiveToSettings
+} from '../vfx/effectPrefab.js';
 
 /**
  * Real-time VFX editor.
@@ -25,17 +34,21 @@ export class Editor {
     this._presetState = { name: 'My preset', selected: this.presets.names[0] ?? '' };
 
     this._buildPresets();
+    this._buildControls();
+    this._buildEffectPrefab();
     this._buildGlobal();
     this._buildTrail();
     for (const element of ELEMENTS) this._buildElement(element);
     this._buildEnvironment();
     this._buildPost();
     this._buildCamera();
+    this._buildCombatJump();
     this._buildCharacter();
     this._buildWalk();
 
-    // Element folders start closed — the global block is the common entry point.
+    // Element folders start closed — Controls + global open for real options.
     this.gui.folders.forEach((folder) => folder.close());
+    this.controlsFolder?.open();
     this.globalFolder.open();
   }
 
@@ -54,6 +67,17 @@ export class Editor {
   toggle() {
     this._hidden = !this._hidden;
     this.gui.show(!this._hidden);
+  }
+
+  /** Force-hide VFX editor (focus mode / combat play). */
+  close() {
+    if (this._hidden) return;
+    this._hidden = true;
+    this.gui.show(false);
+  }
+
+  get isOpen() {
+    return !this._hidden;
   }
 
   /* ------------------------------------------------------------------ */
@@ -175,6 +199,134 @@ export class Editor {
     this.presetFolder = folder;
   }
 
+  /**
+   * Shared effect primitives — intensity / AOE / speed / size / color / mesh.
+   * Export JSON prefabs for Warlords skill import. Melee residual = F strike.
+   */
+  _buildEffectPrefab() {
+    const folder = this.gui.addFolder('⚡ Effect Prefab');
+    const e = settings.effect;
+    const r = settings.residual;
+    const R = Editor.range;
+
+    folder
+      .add(e, 'activeKind', EFFECT_KINDS)
+      .name('active kind')
+      .onChange(() => this.hooks.onToast?.(`Authoring · ${e.activeKind}`));
+
+    R(folder, e, 'intensity', 0, 2, 0.01, 'intensity');
+    R(folder, e, 'aoe', 0, 8, 0.05, 'aoe (m)');
+    R(folder, e, 'speed', 0, 40, 0.1, 'speed (m/s)');
+    R(folder, e, 'size', 0.1, 3, 0.01, 'size (SI)');
+    folder.addColor(e, 'color').name('color');
+    folder.add(e, 'meshId', EFFECT_MESH_IDS).name('mesh id');
+    R(folder, e, 'duration', 0.05, 4, 0.01, 'duration (s)');
+    folder.add(e, 'attach', ['R_hand', 'L_hand', 'root', 'feet', 'weapon_tip']).name('attach');
+
+    const residual = folder.addFolder('Melee residual (F attack fallback)');
+    residual.add(r, 'enabled').name('enabled');
+    R(residual, r, 'range', 1, 10, 0.05, 'range (m)');
+    R(residual, r, 'speed', 4, 30, 0.1, 'wave speed');
+    R(residual, r, 'meshScale', 0.35, 2.2, 0.01, 'mesh scale');
+    R(residual, r, 'contactRadius', 0.2, 2.5, 0.05, 'contact radius');
+    R(residual, r, 'aoeRadius', 0, 4, 0.05, 'aoe radius');
+    R(residual, r, 'intensity', 0, 2, 0.01, 'intensity');
+    residual.addColor(r, 'color').name('color');
+    residual.add(r, 'variant', ['slashblue', 'slashred', 'slashpurple', 'slashyellow']).name('slash mesh');
+    R(residual, r, 'tipOffset', 0.15, 1.4, 0.01, 'tip offset (m)');
+    R(residual, r, 'hitFrameDelay', 0, 0.5, 0.01, 'hit frame delay (apex)');
+    R(residual, r, 'beyondBladeM', 0, 1.2, 0.02, 'beyond blade (m)');
+    residual.add(r, 'trailEnabled').name('tip trail');
+    residual.add(r, 'fireTrail').name('fire blur trail');
+    residual.add(r, 'physicsProjectile').name('physics residual');
+    residual.add(r, 'pathTrail').name('ability path trail');
+    R(residual, r, 'trailDuration', 0.1, 0.8, 0.01, 'trail duration (s)');
+    R(residual, r, 'trailWidth', 0.04, 0.4, 0.01, 'trail width (m)');
+    residual.addColor(r, 'trailColor').name('trail color');
+
+    const berry = folder.addFolder('Strawberry modes (learn)');
+    for (const [mode, preset] of Object.entries(STRAWBERRY_MODE_PRESETS)) {
+      berry
+        .add(
+          {
+            apply: () => {
+              applyPrimitiveToSettings({ ...preset, color: preset.color || e.color });
+              this.refresh();
+              this.hooks.onToast?.(`Strawberry · ${mode}`);
+            }
+          },
+          'apply'
+        )
+        .name(`Apply ${mode}`);
+    }
+
+    folder
+      .add(
+        {
+          exportSolo: () => {
+            const prefab = buildActiveKindPrefab();
+            downloadJson(prefab, `${prefab.id}.json`);
+            this.hooks.onToast?.(`Exported ${prefab.id}`);
+          }
+        },
+        'exportSolo'
+      )
+      .name('Export active kind JSON');
+
+    folder
+      .add(
+        {
+          exportMelee: () => {
+            const prefab = buildEffectPrefab('drc_melee_strike');
+            downloadJson(prefab, 'prefab_drc_melee_strike.json');
+            this.hooks.onToast?.('Exported melee residual prefab');
+          }
+        },
+        'exportMelee'
+      )
+      .name('Export melee residual JSON');
+
+    folder
+      .add(
+        {
+          exportFire: () => {
+            const prefab = buildEffectPrefab('drc_fire_bolt');
+            downloadJson(prefab, 'prefab_drc_fire_bolt.json');
+            this.hooks.onToast?.('Exported fire bolt prefab');
+          }
+        },
+        'exportFire'
+      )
+      .name('Export fire bolt JSON');
+
+    folder
+      .add(
+        {
+          exportAll: () => {
+            const ids = [
+              'drc_melee_strike',
+              'drc_fire_bolt',
+              'drc_water_lash',
+              'drc_earth_spike',
+              'drc_wind_tempest'
+            ];
+            const pack = {
+              source: 'casting-lab',
+              version: '1.0.0',
+              exportedAt: new Date().toISOString(),
+              prefabs: ids.map((id) => buildEffectPrefab(id))
+            };
+            downloadJson(pack, 'casting-effect-prefabs.json');
+            this.hooks.onToast?.(`Exported ${pack.prefabs.length} prefabs`);
+          }
+        },
+        'exportAll'
+      )
+      .name('Export all skill prefabs');
+
+    this.effectFolder = folder;
+  }
+
   _buildGlobal() {
     const folder = this.gui.addFolder('Global');
     const g = settings.global;
@@ -242,7 +394,16 @@ export class Editor {
   _buildElement(element) {
     const meta = ELEMENT_META[element];
     const folder = this.gui.addFolder(`${meta.glyph}  ${meta.label}`);
-    const c = settings[element];
+    // Product ids: ice/storm/nature alias ability blocks; holy/arcane own blocks
+    const c =
+      settings[element] ||
+      (element === 'ice'
+        ? settings.water
+        : element === 'storm'
+          ? settings.wind
+          : element === 'nature'
+            ? settings.earth
+            : settings.fire);
     const R = Editor.range;
 
     R(folder, c, 'speed', 0.5, 40, 0.1, 'speed');
@@ -507,7 +668,20 @@ export class Editor {
       }
     };
 
-    build[element]?.();
+    // Product elements map to ability-shaped editors (ice→water, storm→wind, …)
+    const buildKey =
+      {
+        fire: 'fire',
+        ice: 'water',
+        water: 'water',
+        nature: 'earth',
+        earth: 'earth',
+        storm: 'wind',
+        wind: 'wind',
+        holy: 'wind',
+        arcane: 'wind'
+      }[element] || element;
+    build[buildKey]?.();
 
     const light = folder.addFolder('Dynamic light');
     Editor.range(light, c, 'lightIntensity', 0, 80, 0.1, 'light intensity');
@@ -576,6 +750,59 @@ export class Editor {
     R(folder, p, 'flashStrength', 0, 2, 0.01, 'impact flash');
   }
 
+  /**
+   * Real control options: sprint/focus toggles, look, hotkey reference.
+   */
+  _buildControls() {
+    const folder = this.gui.addFolder('Controls');
+    this.controlsFolder = folder;
+    const c = settings.controls;
+    const aim = settings.aim;
+    const R = Editor.range;
+
+    folder
+      .add(c, 'sprintToggle')
+      .name('Sprint = toggle (Shift press)')
+      .onChange((v) => this.hooks.onToast?.(v ? 'Sprint: toggle' : 'Sprint: hold'));
+    folder
+      .add(c, 'focusToggle')
+      .name('Focus = toggle (RMB click)')
+      .onChange((v) => this.hooks.onToast?.(v ? 'Focus: toggle' : 'Focus: hold RMB'));
+    folder.add(c, 'showHotkeyChips').name('Show hotkey chips');
+    folder.add(c, 'invertLookY').name('Invert look Y');
+    R(folder, c, 'lookSensitivity', 0.25, 3, 0.05, 'Look sensitivity');
+
+    const aimF = folder.addFolder('Aim / crosshair');
+    aimF.add(aim, 'enabled').name('Aim enabled');
+    aimF.add(aim, 'crosshair').name('Crosshair');
+    aimF.add(aim, 'groundMarker').name('Ground ring (AoE/place only)');
+    aimF.add(aim, 'groundMarkerOnPathDraw').name('Ground ring on path draw');
+    R(aimF, aim, 'softLockBlend', 0, 1, 0.01, 'Soft-lock blend');
+    R(aimF, aim, 'focusTurnSpeed', 2, 20, 0.5, 'Focus body turn (lower=less spin)');
+    R(aimF, aim, 'focusTurnDeadzoneDeg', 0, 45, 1, 'Focus turn deadzone °');
+    aimF.add(aim, 'focusTurnOnlyWhenMoving').name('Focus turn only when moving');
+    R(aimF, aim, 'tankTurnSpeed', 0.5, 8, 0.1, 'Free A/D turn');
+
+    const keys = folder.addFolder('Hotkeys (reference)');
+    const hotkeyState = {
+      move: 'WASD',
+      sprint: 'Shift (toggle/hold)',
+      focus: 'RMB click (toggle) / hold',
+      attack: 'LMB focus · F strike',
+      jump: 'Space · 2nd = frontflip · S+Space backflip',
+      skills: '1–4',
+      dodge: 'AA / DD / WW / X',
+      roll: 'Ctrl+WASD',
+      slide: 'Shift+Ctrl sprint',
+      editor: 'G · Lab I · Showcase O'
+    };
+    for (const [k, v] of Object.entries(hotkeyState)) {
+      keys.add(hotkeyState, k).name(k).disable();
+    }
+    keys.close();
+    folder.open();
+  }
+
   _buildCamera() {
     const folder = this.gui.addFolder('Camera');
     const c = settings.camera;
@@ -588,12 +815,62 @@ export class Editor {
     R(folder, c, 'zoomSpeed', 0.1, 3, 0.01, 'zoom speed');
     R(folder, c, 'fov', 20, 90, 0.5, 'field of view');
     R(folder, c, 'targetHeight', 0, 4, 0.01, 'target height');
-    R(folder, c, 'minPolar', 0.05, 1.5, 0.01, 'min pitch');
-    R(folder, c, 'maxPolar', 0.2, 1.55, 0.01, 'max pitch');
-    R(folder, c, 'damping', 0.001, 0.5, 0.001, 'follow damping');
+    R(folder, c, 'minPolar', 0.05, 1.5, 0.01, 'min pitch (orbit)');
+    R(folder, c, 'maxPolar', 0.2, 1.55, 0.01, 'max pitch (orbit)');
+    R(folder, c, 'minPitch', 0.05, 1.2, 0.01, 'min pitch (TPS)');
+    R(folder, c, 'maxPitch', 0.2, 1.5, 0.01, 'max pitch (TPS)');
+    R(folder, c, 'tpsDefaultPitch', 0.05, 1.0, 0.01, 'default TPS pitch');
+    R(folder, c, 'shoulderOffset', 0, 1.5, 0.01, 'shoulder offset m');
+    R(folder, c, 'shoulderSide', -1, 1, 1, 'shoulder side −1/0/+1');
+    R(folder, c, 'orbitSensitivity', 0.001, 0.012, 0.0001, 'orbit / look base sens');
+    R(folder, c, 'softLockLook', 0, 1, 0.01, 'soft-lock look weight');
+    R(folder, c, 'tpsDamping', 0.02, 0.5, 0.01, 'TPS follow damping');
+    R(folder, c, 'damping', 0.001, 0.5, 0.001, 'orbit follow damping');
     R(folder, c, 'autoFrame', 0, 1, 0.01, 'auto framing');
 
     folder.add({ clear: () => this.hooks.onClear?.() }, 'clear').name('Clear effects (C)');
+  }
+
+  _buildCombatJump() {
+    const folder = this.gui.addFolder('Jump / air');
+    const d = settings.drc;
+    const R = Editor.range;
+    folder.add(d, 'maxJumps', 1, 2, 1).name('Max jumps (1=single)');
+    folder.add(d, 'enableDoubleJump').name('Enable double jump');
+    R(folder, d, 'jumpVelocity', 2, 12, 0.1, 'Jump velocity');
+    R(folder, d, 'doubleJumpVelocity', 2, 12, 0.1, 'Frontflip jump V');
+    R(folder, d, 'frontflipDuration', 0.2, 1.2, 0.01, 'Frontflip duration');
+    R(folder, d, 'frontflipSpeed', 0, 10, 0.1, 'Frontflip push m/s');
+    R(folder, d, 'backflipVertical', 0.5, 8, 0.1, 'Backflip up V');
+    R(folder, d, 'backflipSpeed', 1, 14, 0.1, 'Backflip reverse m/s');
+    R(folder, d, 'backflipDuration', 0.2, 1.2, 0.01, 'Backflip spin s');
+    R(folder, d, 'backflipHardStop', 0, 0.35, 0.01, 'Hard stop s');
+    R(folder, d, 'backflipHangGravity', 0.1, 1, 0.01, 'Hang gravity scale');
+    R(folder, d, 'backflipHangDuration', 0.2, 2.5, 0.05, 'Hang duration s');
+    folder
+      .add({ tip: 'Space · Space air=frontflip · S+Space=backflip hang' }, 'tip')
+      .name('Tip')
+      .disable();
+
+    const trav = this.gui.addFolder('Traversal · swim / climb');
+    trav.add(d, 'enableSwim').name('Enable swim');
+    trav.add(d, 'enableClimb').name('Enable climb');
+    trav.add(d, 'enableLadder').name('Enable ladder');
+    R(trav, d, 'swimSpeed', 0.8, 6, 0.1, 'Swim speed m/s');
+    R(trav, d, 'swimSprintMul', 1, 2.5, 0.05, 'Swim sprint mul');
+    R(trav, d, 'climbSpeed', 0.5, 4, 0.1, 'Climb speed m/s');
+    R(trav, d, 'ladderSpeed', 0.5, 5, 0.1, 'Ladder speed m/s');
+    R(trav, d, 'climbReachM', 0.5, 3, 0.05, 'Climb reach m');
+    R(trav, d, 'swimEdgeReachM', 0.5, 3, 0.05, 'Swim-edge reach m');
+    trav
+      .add(
+        {
+          tip: 'Water=swim/tread · W/Space lip=to-edge · Space near climbable/ladder'
+        },
+        'tip'
+      )
+      .name('Tip')
+      .disable();
   }
 
   _buildCharacter() {

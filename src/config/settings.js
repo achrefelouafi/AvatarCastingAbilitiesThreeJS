@@ -18,12 +18,291 @@ export const settings = {
   /* Interaction mode — what a drawn path *means*                        */
   /* ------------------------------------------------------------------ */
   /**
-   * 'casting' — the stroke becomes an elemental ability (the original mode).
-   * 'walk'    — the avatar leaps onto the head of the stroke, drops into the
-   *             meditation pose on an air scooter and rides the path to its
-   *             end. See animation/WalkController.js.
+   * What a finished PathDrawer stroke means:
+   *  - 'casting' → AbilityManager (element staff path cast)
+   *  - 'walk'    → WalkController four-phase ride over the same curve:
+   *      leap → ride (path) → freeride/dismount → idle
+   *    See docs/WINDSURF_RIDE_SSOT.md · animation/WalkController.js
    */
   mode: 'casting',
+
+  /**
+   * DRC session: equip (mesh panel / sandbox) vs combat (WASD + skills + TPS).
+   * Q toggles. Independent of path cast/walk mode (M).
+   */
+  drc: {
+    session: 'combat', // combat-first showcase (Q → equip)
+    moveSpeed: 3.6,
+    sprintMul: 1.65,
+    /** Jump (Space) — SI m/s */
+    jumpVelocity: 5.4,
+    /** Second air jump (frontflip) vertical m/s */
+    doubleJumpVelocity: 5.0,
+    /** Max jumps before needing ground (1 = single, 2 = double — optional) */
+    maxJumps: 2,
+    /** Master toggles for traversal systems (lab / SessionState) */
+    enableDoubleJump: true,
+    enableSwim: true,
+    enableClimb: true,
+    enableLadder: true,
+    /** Swim horizontal m/s (multiplied by back-slot swimSpeedMul) */
+    swimSpeed: 2.4,
+    swimSprintMul: 1.45,
+    /** Climb / ladder vertical m/s */
+    climbSpeed: 1.8,
+    ladderSpeed: 2.0,
+    /** Probe reach for climbable / ledge (m) */
+    climbReachM: 1.15,
+    climbUpProbeM: 2.2,
+    /** Water lip exit: forward ray length to walkable (m) */
+    swimEdgeReachM: 1.4,
+    /**
+     * Air mobility (2nd jump):
+     *  - Space alone → quick **frontflip** (standard double jump)
+     *  - S+Space → hard stop + **backflip** (more horizontal) + hang time for air attacks
+     */
+    frontflipDuration: 0.48,
+    frontflipSpeed: 3.2,
+    /** Backflip reverse dash m/s (horizontal-heavy) */
+    backflipSpeed: 6.8,
+    /** Backflip upward kick (keep lower than double jump so arc is flat) */
+    backflipVertical: 2.4,
+    /** Seconds for procedural backflip spin */
+    backflipDuration: 0.52,
+    /** Hard zero XZ velocity before reverse dash (s) */
+    backflipHardStop: 0.1,
+    /**
+     * Gravity scale while hang is active (1 = normal −9.81).
+     * Lower = float longer so air attacks can aim.
+     */
+    backflipHangGravity: 0.32,
+    /** Hang duration after backflip starts (s) */
+    backflipHangDuration: 1.15,
+    /** Coyote / buffer feel */
+    jumpBufferMs: 120,
+    /** Double-tap window for AA / DD / WW dodges (ms) */
+    doubleTapMs: 280,
+    /**
+     * Baseline dodge distance (m) for WW / X.
+     * AA/DD use motion-math lateral (3×) via dodgeMm.lateral — see combat/motionMath.js
+     */
+    dodgeDistance: 2.4,
+    /** Lateral AA/DD multiplier when dodgeMm not used (fallback) */
+    dodgeLateralMul: 3,
+    /**
+     * Motion-math dodge peaks (100 MM = 1 m). Lateral 720 = 7.2 m escape.
+     * @see combat/motionMath.js DODGE_MM
+     */
+    dodgeMm: {
+      lateral: 840,
+      forward: 340,
+      back: 300
+    },
+    /**
+     * MM dash bounce — grounded vertical pop (m/s) when a dodge/roll impulse
+     * fires. Reads as a hop over the terrain instead of a floor-skate.
+     * Slide stays flat on purpose.
+     */
+    dashBounceVy: 2.3,
+    /** Dodge duration (s) — also one-shot lock + invuln window */
+    dodgeDuration: 0.42,
+    /** Stamina cost per dodge */
+    dodgeStamina: 10,
+    /** I-frames while MM dodge + afterimage trail is live (s); 0 = match dodgeDuration */
+    dodgeInvuln: 0,
+    /** Parry stamina */
+    parryStamina: 8,
+    /**
+     * Locomotion scheme (Casting combat):
+     *  - Walk: face aim, A/D body-strafe (corrected)
+     *  - Shift: freelook-run — A/D rotate into run (no strafe)
+     *  - Ctrl+A / Ctrl+D: left / right roll (Ghost Rider clips)
+     *  - Shift+Ctrl while sprint: slide
+     *  - AA/DD double-tap: MM escape dodge + wind afterimage + invuln
+     */
+    rollDistance: 3.6,
+    rollDuration: 0.55,
+    rollStamina: 12,
+    slideDistance: 5.2,
+    slideDuration: 0.72,
+    slideStamina: 14,
+    /**
+     * Dual resources for spells (Warlords production controller).
+     * Hold LMB + long path → castIntensity 1..3 multiplies mana/stamina.
+     * @see combat/castResources.js
+     */
+    manaMax: 100,
+    manaRegen: 12, // /s
+    staminaRegen: 18, // /s
+    resources: {
+      holdWeight: 0.42,
+      lengthWeight: 0.055,
+      intensityMin: 1,
+      intensityMax: 3
+    },
+    /**
+     * Weapon charge (Charged Shot) — hold digit/F → ticks → release.
+     * @see combat/weaponChargeSystem.js
+     */
+    weaponCharge: {
+      tapMaxSec: 0.18,
+      maxHoldSec: 1.35,
+      minChargeSec: 0.22,
+      tickHz: 20,
+      restSec: 0.42,
+      restPerIntensity: 0.12,
+      cancelRestSec: 0.18,
+      gcdSec: 0.12,
+      maxDamageMul: 2.05,
+      hitFrameMul: 1.15,
+      label: 'Charged Shot'
+    },
+    /** Move cancels charge after min charge (pistol aim usually false) */
+    chargeCancelOnMove: false,
+    /** Base path-cast costs by placement kind (before intensity) */
+    pathCastCosts: {
+      aoe: { mana: 8, stamina: 6 },
+      spikes: { mana: 12, stamina: 10 },
+      wall: { mana: 16, stamina: 12 },
+      stream: { mana: 10, stamina: 8 }
+    },
+    /**
+     * Dodge afterimage — blur of model own colors, vapor dissipate.
+     * @see vfx/DodgeAfterimage.js
+     */
+    afterimage: {
+      enabled: true,
+      count: 6,
+      life: 0.55,
+      stampInterval: 0.048,
+      stampLife: 0.32,
+      vaporRise: 0.55,
+      vaporExpand: 0.32,
+      vaporHold: 0.1,
+      vaporPower: 2.5
+    }
+  },
+
+  /**
+   * Staff / path cast from LMB draw (combat + casting modes).
+   * Hold-drag classifies placement: aoe · spikes · wall · stream
+   */
+  staffCast: {
+    enabled: true,
+    /** Short path or tap-place → AOE at endpoint */
+    aoeMaxLength: 3.2,
+    /** Medium stroke → ice spikes / earth spikes along path */
+    spikesMaxLength: 9,
+    /** Longer stroke → wall / barrier along path */
+    wallMinLength: 9,
+    /** Hold seconds that bias toward wall even if path medium */
+    wallHoldSec: 0.85,
+    /** Combat allows shorter paths than sandbox free-cast */
+    combatMinPathLength: 0.9,
+    /** Element override per placement kind (null = selected element) */
+    aoeElement: null,
+    spikesElement: 'water',
+    wallElement: 'earth',
+    streamElement: null
+  },
+
+  /* ------------------------------------------------------------------ */
+  /* Shared effect primitives — isolatable edit knobs (lab → JSON prefab) */
+  /* intensity · aoe · speed · size · color · mesh — used by VfxDirector, */
+  /* residual melee, and Ability path layers. Do not fork per-skill code. */
+  /* ------------------------------------------------------------------ */
+  effect: {
+    /** 0..2 multiplies glow / particle / burst strength */
+    intensity: 1.0,
+    /** metres — impact / residual contact radius scale */
+    aoe: 1.2,
+    /** m/s travel or residual wave speed */
+    speed: 12,
+    /** SI mesh / burst radius scale */
+    size: 1.0,
+    /** #rrggbb override (empty = catalog color) */
+    color: '#7dd3fc',
+    /** mesh id: none | slashblue | slashred | slashpurple | slashyellow | orb-fire | orb-ember | orb-core | orb-flare */
+    meshId: 'slashblue',
+    /** seconds for residual / impact life */
+    duration: 0.45,
+    /** cast tell attach */
+    attach: 'R_hand',
+    /** which primitive the editor is currently authoring */
+    activeKind: 'residual'
+  },
+
+  /**
+   * Melee residual (Getsuga-class) — attack-frame only, from weapon tip.
+   * Mirrors Open meleeStrikeFx projectile + aoe knobs. Space is jump, not this.
+   */
+  residual: {
+    enabled: true,
+    /** metres travel from tip (1 light … ~10 finisher) */
+    range: 3.2,
+    /** m/s wave speed */
+    speed: 14,
+    /** visual mesh scale 0.5…2 */
+    meshScale: 0.9,
+    /** path hit radius m */
+    contactRadius: 0.65,
+    /** ground AoE on connect m (0 = none) */
+    aoeRadius: 0.8,
+    intensity: 1.05,
+    color: '#7dd3fc',
+    /** slashred | slashblue | slashpurple | slashyellow */
+    variant: 'slashblue',
+    /** tip offset along grip→tip approx (m) when no blade mesh measure */
+    tipOffset: 0.55,
+    /** hit-frame delay after attack start (s) — residual apex / combo apex */
+    hitFrameDelay: 0.18,
+    /**
+     * Melee hit volume starts this far past the blade tip (m).
+     * Physics residual + VFX origin use tip + beyondBladeM along blade forward.
+     */
+    beyondBladeM: 0.38,
+    /** Sample grip→tip ribbon during swing (weapon mesh trail) */
+    trailEnabled: true,
+    /** Seconds of tip sampling around the swing */
+    trailDuration: 0.34,
+    /** Ribbon half-width scale (m) */
+    trailWidth: 0.14,
+    trailMaxPoints: 18,
+    /** Fire-style blur trail (uses fire Ability path + warm ribbon) */
+    fireTrail: true,
+    trailColor: '#ff6a22',
+    /** Spawn SkillProjectileSystem residual along blade at apex */
+    physicsProjectile: true,
+    /** Cast fire Ability ribbon along residual path */
+    pathTrail: true
+  },
+
+  /**
+   * Sword & shield melee combo (3 light clicks) + finisher.
+   * Current CDN “sword and shield attack” is the finisher (jump/dash), not light.
+   * @see docs/MELEE_COMBO_SSOT.md
+   */
+  meleeCombo: {
+    /** max chain length (click 1→2→3) */
+    hits: 3,
+    /** seconds after a hit to accept next combo click */
+    chainWindow: 0.85,
+    /** light residual range m (hit 1–3) */
+    lightRange: 2.6,
+    /** finisher residual range m */
+    finisherRange: 5.5,
+    /**
+     * Large MM toward target → force finisher (100 MM = 1 m).
+     * Sprint toward focus or recent forward impulse above this MM.
+     */
+    finisherMm: 280,
+    /** body lunge MM during ground finisher */
+    finisherLungeMm: 320,
+    /** air finisher drop MM toward aim (horizontal) */
+    airLungeMm: 180,
+    /** residual range m while airborne finisher */
+    airFinisherRange: 6.5
+  },
 
   /* ------------------------------------------------------------------ */
   /* Global multipliers — apply to every ability simultaneously          */
@@ -50,8 +329,74 @@ export const settings = {
     fresnel: 1.0,
     opacity: 1.0,
     animationSpeed: 1.0, // character animation playback rate
-    cameraShake: 1.0,
-    explosionIntensity: 1.0
+    /** Master camera shake (0 = off). Lab default soft — was 1.0 full trauma. */
+    cameraShake: 0.32,
+    /** Master explosion size / light punch (not shake). */
+    explosionIntensity: 0.85
+  },
+
+  /**
+   * Creative element presentation — how staffs use shared shaders/VFX
+   * without a second ability engine.
+   * @see combat/elementPresentation.js · VfxDirector.deployPresentation
+   */
+  presentation: {
+    /** Multi fire micro-bolts per cast (rendering-friendly vs one fat volume) */
+    fireVolleyCount: 5,
+    fireVolleyDelayMs: 65,
+    fireVolleySize: 0.32,
+    /** Meteor: spawn from sky, small projectiles + ground infernos */
+    meteorHeight: 14,
+    meteorShards: 4,
+    meteorDelayMs: 90,
+    /** Ice ground-flood then erupt (earth-move timing, water shaders) */
+    iceFloodRadius: 4.2,
+    iceEruptDelayMs: 280,
+    /** Nature vine lash — green earth surge + heal aura */
+    natureVineCount: 3,
+    natureHealAura: true,
+    natureWhipMaxM: 15,
+    /** Storm defensive shield aura (wall / guard skills) */
+    stormShieldRadius: 2.4,
+    stormShieldDuration: 1.8,
+    /**
+     * Lightning / chain lightning (storm offense).
+     * Narrow · fast · electric core + wind residual — not fat orbs.
+     */
+    lightning: {
+      /** Primary bolt speed feel (m/s of particle stream) */
+      boltSpeed: 42,
+      /** Segment life (s) — short = snappy electric, not laggy trails */
+      boltLife: 0.14,
+      /** Core thickness (particle size) — keep thin */
+      coreSize: 0.045,
+      /** Outer glow size */
+      glowSize: 0.09,
+      /** Zigzag amplitude (m) along bolt */
+      zigzag: 0.28,
+      /** Segments along primary cast→aim */
+      segments: 7,
+      /** Chain hops after primary (virtual targets) */
+      chainHops: 3,
+      /** Delay between chain hops (ms) — fast cascade */
+      hopDelayMs: 38,
+      /** Lateral search radius for chain hops (m) */
+      hopRadius: 3.2,
+      /** Max hop distance (m) */
+      hopRange: 5.5,
+      /** Wind residual motes along bolt (silk feel) */
+      windResidual: true,
+      /** Soft flash on strike */
+      flash: 0.05,
+      coreColor: '#eef9ff',
+      glowColor: '#6ec8ff',
+      arcColor: '#a8e8ff'
+    },
+    /** Arcane void — purple + near-black */
+    arcaneCore: '#1a0a28',
+    arcaneGlow: '#b070ff',
+    /** Micro bullet size for first projectile in a volley */
+    microBulletSize: 0.14
   },
 
   /* ------------------------------------------------------------------ */
@@ -92,6 +437,12 @@ export const settings = {
   character: {
     pose: 'idle', // 'idle' (the FBX clip) or 'sitting' (animation/SittingPose.js)
     blendTime: 0.9, // seconds to cross-fade between the two
+    /** Locomotion crossfade (idle↔walk↔run) — production controller smoothness */
+    gaitBlend: 0.28,
+    /** Blend into charged-pistol wind-up */
+    chargeBlend: 0.22,
+    /** Attack/cast/dodge one-shot fade */
+    combatBlend: 0.12,
     breathing: 1.0, // breath amplitude while seated (0 = perfectly still)
     breathRate: 0.2, // breaths per second
     legSpread: 1.0, // widens or narrows the crossed legs
@@ -105,30 +456,103 @@ export const settings = {
   /* Walk mode — the leap, the air scooter and the ride                  */
   /* ------------------------------------------------------------------ */
   walk: {
-    /* --- the leap onto the head of the path --- */
-    jumpSpeed: 7.0, // metres/second of ground covered by the leap
-    jumpHeight: 1.75, // apex of the arc above the straight line
-    jumpMin: 0.45, // seconds — floor and ceiling on the leap duration, so a
-    jumpMax: 1.15, //           step and a long dive both read as one jump
-    tuck: 0.62, // fraction of the leap at which the legs fold up
-    poseBlend: 0.45, // seconds to fold into / out of the seated pose
+    /**
+     * Windsurf / freeride (tslda / Wind Waker boat feel).
+     * Deploy = frontflip + sail from back → land feet on deck, hands on boom.
+     * Back-slot utility asset: public/models/ride/windsurf_package.glb
+     * @see docs/WINDSURF_RIDE_SSOT.md · Robpayot/tslda boat control
+     */
+    /* --- frontflip deploy onto board --- */
+    jumpSpeed: 7.0,
+    jumpHeight: 2.1, // higher arc for readable frontflip
+    jumpMin: 0.5,
+    jumpMax: 1.25,
+    tuck: 0.55,
+    poseBlend: 0.35,
+    /** Frontflip duration during LEAP (matches tilt spin) */
+    frontflipDuration: 0.72,
+    /** Sail/board birth delay into flip (0..1) */
+    sailDeployAt: 0.28,
 
-    /* --- riding the path --- */
-    speed: 5.0, // metres/second along the drawn path
-    accel: 0.45, // seconds spent easing up to speed after landing
-    brake: 0.6, // seconds of gliding to a stop at the far end
-    dismountTime: 0.55, // seconds to step off the ball
-    returnHome: false, // leap back to where he started once the path is ridden
+    /* --- path ride (drawn stroke) --- */
+    speed: 5.0,
+    accel: 0.45,
+    brake: 0.6,
+    dismountTime: 0.55,
+    returnHome: false,
+    /** After path ends, enter freeride instead of auto-dismount */
+    freerideAfterPath: true,
 
-    /* --- how he rides --- */
-    hover: 0.06, // gap between the ball and the floor
-    seatSink: 0.34, // how deep the seat sits into the ball, × radius
-    bob: 0.035, // vertical bounce while riding, metres
-    bobRate: 2.3, // bounces per second
-    lean: 26, // degrees of bank at a full-rate turn
-    leanRate: 2.0, // radians/second of yaw that counts as a full-rate turn
-    leanDamping: 0.004, // how quickly the bank follows the turn (damp rate)
-    turnDamping: 0.0001, // how quickly the body swings onto the new heading
+    /* --- freeride (WASD boat, tslda-like) --- */
+    freeride: true,
+    freerideSpeed: 7.2, // m/s max
+    freerideAccel: 4.5, // m/s²
+    /** Water coast: low drag so releasing W does not stop immediately */
+    freerideDrag: 0.55, // m/s² coast (was 1.8 — felt like brakes)
+    freerideBrakeDrag: 2.4, // m/s² when holding S
+    freerideTurnRate: 1.85, // rad/s at full A/D
+    freerideJumpVy: 5.8, // Space hop off waves
+    freerideGravity: 14,
+    freerideWaterY: 0.0, // stage water base; bob adds
+    freerideWaveFollow: 0.9, // how hard board tracks sample height
+    /** StageWater wave base amp (m); storm multiplies */
+    oceanWaveAmp: 0.16,
+    /**
+     * Open-sea weather 0..1 (null = auto cycle). Matches StageWater storm.
+     * water.grudge-studio.com-style open ocean read for freeride.
+     */
+    oceanStorm: null,
+    /** Soft-body / ragdoll-lite: extra hip drop sway from wave + bank */
+    softBody: true,
+    softBodyHip: 0.06,
+    softBodyLean: 0.12,
+    /** Allow 1–4 / F skills while riding (ranged / staff) */
+    skillsWhileRide: true,
+    /**
+     * Freeride + ranged/staff: LMB path cast in **non-focus** mode (unlocked cursor).
+     * Melee still uses combat focus/select when not casting path.
+     */
+    freerideRangedCast: true,
+    /**
+     * Mesh art yaw (deg) relative to travel +Z (sin/cos world heading).
+     * 0 = package nose along travel; 180 = stern-first (felt “pointed wrong”).
+     */
+    boardArtYawDeg: 0,
+    /** Debug: colored spheres on board/sail/front/engine sockets */
+    debugSockets: false,
+    debugParts: false,
+    /**
+     * Equip contract: windsurf is a **back-slot vehicle** (same family as glider).
+     * Deploy → parent seat + RideIK · E get off → board removed · land loco.
+     * @see docs/WINDSURF_RIDE_SSOT.md
+     */
+    backSlot: 'windsurf',
+    /**
+     * Ambient ocean wind indications — soft silk gusts + motes from wind-attack family.
+     * Nearly invisible (opacity ~0.07); disable for pure combat pad shots.
+     */
+    oceanWindIndicators: true,
+    /** Prevailing wind heading (rad) for ocean gusts / sail cloth bias */
+    oceanWindYaw: 0.75,
+    /** Ambient gust advection speed (m/s) — soft, not storm */
+    oceanWindSpeed: 4.0,
+    /** Soft mote emission rate over water (particles/s) */
+    oceanWindMoteRate: 8,
+
+    /* --- deck / IK --- */
+    hover: 0.06,
+    standOffset: 0.02,
+    /** Hip drop for bent knees on deck (absolute vs bind Y) */
+    hipDrop: 0.14,
+    debugSockets: false,
+    seatSink: 0.0,
+    bob: 0.04,
+    bobRate: 2.1,
+    rideShake: 0.05,
+    lean: 22,
+    leanRate: 2.0,
+    leanDamping: 0.004,
+    turnDamping: 0.0001,
 
     /* --- the air ball itself (see materials/AirScooterMaterial.js) --- */
     radius: 0.46,
@@ -157,20 +581,209 @@ export const settings = {
   },
 
   /* ------------------------------------------------------------------ */
-  /* Camera rig                                                          */
+  /* Combat aim + soft lock (MouseAim + CombatFocus)                     */
+  /* ------------------------------------------------------------------ */
+  aim: {
+    enabled: true,
+    turnSpeed: 14,
+    /**
+     * Focus mode: max body yaw rate toward camera (rad/s).
+     * Keep low — high values make mouse look whip the body (felt “turn too easily”).
+     */
+    focusTurnSpeed: 6.5,
+    /**
+     * Deadzone (deg): body does not turn until camera yaw differs by this much.
+     * Stops micro look from spinning the character.
+     */
+    focusTurnDeadzoneDeg: 16,
+    /**
+     * When true, body only yaws with camera while WASD moving (look freer when idle).
+     * Default false: always lag-follow with deadzone (predictable TPS).
+     */
+    focusTurnOnlyWhenMoving: false,
+    /** Free aim: A/D tank turn rate (rad/s) */
+    tankTurnSpeed: 2.6,
+    sprintTurnSpeed: 18,
+    moveRelativeToAim: true,
+    cameraFollowAim: true,
+    cameraYawLag: 0.12,
+    /**
+     * World ground ring under aim point.
+     * false = never. true = only when placement/AoE/path skill needs ground aim
+     * (not for basic focus look or pure projectile lock).
+     */
+    groundMarker: true,
+    /**
+     * Also show ground ring while drawing an LMB path (staff place/wall/aoe).
+     */
+    groundMarkerOnPathDraw: true,
+    /** Screen-center HUD crosshair (focus mode) — separate from ground ring */
+    crosshair: true,
+    faceTravelWhenMoving: false,
+    /**
+     * Soft lock ON while focus is enabled (auto-acquire nearest if none).
+     * Magnetic aim blend toward selected target — not hard camera snap.
+     */
+    softLockOnFocus: true,
+    /** Soft lock blend toward selected target (focus aim cone) — auto-aim help */
+    softLockBlend: 0.68,
+    softLockRange: 32,
+    /** Tab cycles soft-lock targets (Shift+Tab previous) */
+    tabCycleTargets: true,
+    /**
+     * Focus aim — snow-brawl style (camera ray → hit → launch dir).
+     * @see discourse snow-brawl · docs/COMBAT_CAMERA_FOCUS_SSOT.md
+     */
+    /** Max soft-lock magnetic angle from crosshair (deg) — generous for action assist */
+    softLockMaxAngleDeg: 26,
+    /** Pistol / flintlock soft-lock (stronger assist — loud not accurate) */
+    pistolSoftLockBlend: 0.82,
+    pistolSoftLockMaxAngleDeg: 34,
+    pistolOptimalRangeMin: 3,
+    pistolOptimalRangeMax: 18,
+    /** Camera ray length (m) when no ground/mesh hit */
+    aimRayFar: 80,
+    /** Projectile aim height on ground hits (m, SI chest) */
+    projectileAimHeight: 1.15,
+    /** Spawn height above feet for launch origin */
+    spawnHeight: 1.35,
+    /** Spawn nudge along body forward so mesh clears torso */
+    spawnForwardM: 0.55,
+    /** Hand lateral offset (m) for L/R throw alternate */
+    handOffsetM: 0.28,
+    /** Use full 3D launch vector for skills/projectiles in focus */
+    use3dLaunch: true,
+    /** Crosshair range ring (m) vs soft-lock target — GRUDOX animator rangeState */
+    optimalRangeMin: 2.5,
+    optimalRangeMax: 12
+  },
+
+  /**
+   * Player control preferences (Editor → Controls).
+   * Default: Shift and RMB **toggle** on press (not hold).
+   */
+  controls: {
+    /**
+     * true = press Shift toggles sprint on/off
+     * false = hold Shift to sprint
+     */
+    sprintToggle: true,
+    /**
+     * true = short RMB click toggles focus (current)
+     * false = hold RMB to stay in focus (release = off)
+     */
+    focusToggle: true,
+    /**
+     * Conan Exiles scheme: combat mode lives in mouse-look. Focus (crosshair +
+     * LMB attack) auto-engages on entering combat mode and on the first canvas
+     * click; RMB still toggles out to the free cursor for UI / select.
+     */
+    combatMouseLook: true,
+    /** Show on-screen hotkey chips under tight bar (off — clutter; help uses ?) */
+    showHotkeyChips: false,
+    /** Invert look Y in focus/TPS */
+    invertLookY: false,
+    /** Mouse look sensitivity scale (multiplies camera.orbitSensitivity) */
+    lookSensitivity: 1.0
+  },
+
+  /**
+   * Three-layer terrain (L0 height · L1 ground · L2 vegetation).
+   * Patterns: snakey-locomotion · three-stylized grounds/grass · forestoutline · Rapier heightfield.
+   * @see docs/THREE_LAYER_TERRAIN_SSOT.md
+   */
+  terrain: {
+    enabled: true,
+    seed: 17,
+    /** Peak hill height on pad (m) — SI human yardstick */
+    amp: 0.85,
+    segments: 96,
+    /** Rapier grid verts ≈ grid; cells = grid-1 */
+    grid: 65,
+    shoreBand: null, // null → WORLD.shoreBand
+    flatCore: 8,
+    /** Island mesh vertex colors (NOT environment.floorColor void slab) */
+    meadowColor: '#3f6b3a',
+    dirtColor: '#6f5435',
+    shoreColor: '#8a7355',
+    /** L2 harvest-node forest (Desktop forestoutline.html procedural instanced) */
+    forestCount: 64,
+    forestEnabled: true,
+    forestClearRadius: 9,
+    /** L2 Stylized grass (three-stylized meadow on L0) */
+    grassEnabled: true,
+    /** denser meadow for Dev Island playtest (was 28) */
+    grassDensity: 52,
+    grassClearRadius: 5,
+    grassBladeMax: 0.55,
+    grassWind: 0.22,
+    grassColorBottom: '#3d6b1a',
+    grassColorTop: '#a8d44a'
+  },
+
+  /* ------------------------------------------------------------------ */
+  /* Camera rig — combat angles from grudge-third-person-controller      */
   /* ------------------------------------------------------------------ */
   camera: {
-    distance: 11.5,
-    minDistance: 3.5, // scroll-wheel zoom range
-    maxDistance: 30,
-    zoomSpeed: 1.0,
-    zoomDamping: 0.002, // fraction of the zoom gap left after 1s
-    minPolar: 0.35,
-    maxPolar: 1.32,
-    fov: 46,
-    targetHeight: 1.35,
+    /**
+     * Fortnite TPS from grudge-third-person-controller (CAMERA_MODES.md):
+     *   distance 5.5 · height ~1.8 · shoulder 0.8 · FOV 85 combat / 70 free
+     * Soft-lock look: grudge-combat-targeting. Orbit sandbox unchanged.
+     * @see docs/COMBAT_CAMERA_FOCUS_SSOT.md
+     * @see MolochDaGod/grudge-third-person-controller
+     */
+    /**
+     * Fortnite shoulder TPS (grudge-third-person-controller CAMERA_MODES):
+     * free ~6 m · focus 5.5 m · shoulder 0.72/0.8 · FOV 70/78 sprint.
+     * Builder uses orbit only in equip; combat always TPS.
+     */
+    distance: 6.0,
+    focusDistance: 4.6,
+    minDistance: 2.5,
+    maxDistance: 12,
+    zoomSpeed: 0.55,
+    zoomDamping: 0.003,
+    minPolar: 0.22,
+    maxPolar: 1.4,
+    fov: 70,
+    sprintFov: 78,
+    /** Focus (soft lock) FOV — tighter, Conan Exiles lock-on framing */
+    focusFov: 62,
+    actionFov: 70,
+    fovDamping: 0.14,
+    /** Chest look height (m) — ~human 1.8 m band */
+    targetHeight: 1.55,
     damping: 0.06,
-    autoFrame: 0.35 // how strongly the rig drifts toward active abilities
+    autoFrame: 0.28,
+    tpsDamping: 0.12,
+    tpsDistanceScale: 1.0,
+    /** Free shoulder (m) */
+    shoulderOffset: 0.72,
+    /** Focus over-the-shoulder — Conan lock-on ride: character left of centre */
+    focusShoulderOffset: 1.0,
+    tpsDefaultPitch: 0.4,
+    minPitch: 0.12,
+    maxPitch: 1.35,
+    /**
+     * Soft-lock camera look bias 0..1 when focus + target (not hard snap).
+     * Higher when focused — soft lock is ON in focus.
+     */
+    /** Mild free soft-look; stronger in focus for GRUDOX framing (not hard snap) */
+    /** Mild soft-look only — never auto yaw/pitch (shoulder rider owns orbit) */
+    softLockLook: 0.18,
+    /** Strong enough to frame the lock target, weak enough that the player never leaves frame */
+    softLockLookFocus: 0.32,
+    /** Purged: auto camera yaw toward target (was action-angle fight) */
+    softLockYawAssist: 0,
+    softLockYawConeDeg: 48,
+    /** Purged: auto pitch toward target chest */
+    softLockPitchAssist: false,
+    softLockPitchDamp: 0.045,
+    orbitSensitivity: 0.0042,
+    /** Shoulder: -1 left · 0 center · +1 right */
+    shoulderSide: 1,
+    /** Extra pitch bias when sprinting */
+    sprintPitchBias: 0.04
   },
 
   /* ------------------------------------------------------------------ */
@@ -184,30 +797,32 @@ export const settings = {
     // The key rakes in from the left of the default camera; the rim sits almost
     // opposite it, behind the character, so it draws a cool edge against the
     // dark backdrop instead of lighting the floor.
+    // Lab-readable fill (was 0.12/0.34 — crushed meadow + hero to pure black on live)
     sunIntensity: 3.0,
     sunColor: '#fff2dd',
     sunAzimuth: 2.95,
     sunElevation: 0.6,
-    ambientIntensity: 0.12,
-    ambientColor: '#8ea8d8',
-    hemiIntensity: 0.34,
-    hemiSkyColor: '#bdd7ff',
-    hemiGroundColor: '#3a4552',
-    rimIntensity: 0.9,
+    ambientIntensity: 0.32,
+    ambientColor: '#9eb4d4',
+    hemiIntensity: 0.55,
+    hemiSkyColor: '#c5dcff',
+    hemiGroundColor: '#3d5240',
+    rimIntensity: 0.95,
     rimColor: '#9ec2ff',
     rimAzimuth: 5.45, // radians
     rimElevation: 0.35,
-    envIntensity: 0.3,
-    // Backdrop and fog share a colour, so the floor dissolves into the void
-    // instead of showing a hard horizon.
-    backgroundColor: '#14181d',
-    fogColor: '#14181d',
-    fogNear: 10,
-    fogFar: 38,
+    envIntensity: 0.45,
+    // Slightly lifted void so island green separates from sky (still cinematic)
+    backgroundColor: '#1a222c',
+    fogColor: '#1a222c',
+    fogNear: 18,
+    fogFar: 72,
     shadowBias: -0.0008,
     shadowRadius: 2.2,
     floorColor: '#1a1f26',
     floorTint: '#242a33', // second slab colour mixed into the base
+    /** Island shore sand/stone (Ground shore band → water) */
+    shoreColor: '#3d4a3a',
     floorRoughness: 0.88,
     floorSheen: 0.3, // faint polished-stone reflectivity
     floorPool: 0.8, // how hard the floor darkens away from the stage centre
@@ -220,21 +835,21 @@ export const settings = {
   /* ------------------------------------------------------------------ */
   post: {
     enabled: true,
-    exposure: 1.05,
+    exposure: 1.15,
     // Against the dark stage the bloom threshold can sit much lower without the
     // floor blooming: only the VFX ever get near it.
-    bloomStrength: 0.7,
-    bloomRadius: 0.72,
-    bloomThreshold: 0.72,
-    vignette: 0.52,
-    chromaticAberration: 0.4,
-    contrast: 1.12,
-    saturation: 1.08,
+    bloomStrength: 0.55,
+    bloomRadius: 0.65,
+    bloomThreshold: 0.78,
+    vignette: 0.28,
+    chromaticAberration: 0.22,
+    contrast: 1.06,
+    saturation: 1.1,
     temperature: 0.02, // + warm / - cool
-    lift: -0.008,
-    gain: 1.0,
-    grain: 0.045,
-    flashStrength: 1.0 // multiplier for ability screen flashes
+    lift: 0.02,
+    gain: 1.05,
+    grain: 0.03,
+    flashStrength: 0.4 // softer screen flashes (was 1.0)
   },
 
   /* ================================================================== */
@@ -344,8 +959,8 @@ export const settings = {
     // Explosion
     explosionSize: 3.0,
     explosionBrightness: 2.2,
-    explosionShake: 1.0,
-    explosionFlash: 0.55
+    explosionShake: 0.28,
+    explosionFlash: 0.18
   },
 
   /* ================================================================== */
@@ -427,8 +1042,8 @@ export const settings = {
     rippleSpeed: 1.0,
     foamSpread: 5.0, // radius of the foam left on the ground
     foamLingering: 3.4, // how long that foam takes to drain away
-    explosionShake: 0.6,
-    explosionFlash: 0.12
+    explosionShake: 0.18,
+    explosionFlash: 0.06
   },
 
   /* ================================================================== */
@@ -458,9 +1073,10 @@ export const settings = {
     riseSpeed: 4.95,
     sinkDelay: 0.48,
     tumble: 1.0,
-    colorRock: '#6b5744',
-    colorRockDark: '#3a2e24',
-    colorMoss: '#4f6b33',
+    // Nature-leaning palette (green moss / vine earth — product element "nature")
+    colorRock: '#5a6b44',
+    colorRockDark: '#2d3a24',
+    colorMoss: '#4ecf6a',
     // Ground damage
     crackWidth: 0.78,
     crackDepth: 0.85,
@@ -486,9 +1102,9 @@ export const settings = {
     towerHold: 2.4, // seconds standing before it sinks back
     towerRocks: 16,
     towerRockRadius: 2.0,
-    shakeIntensity: 1.5,
+    shakeIntensity: 0.45,
     shakeDuration: 1.38,
-    explosionFlash: 0.15
+    explosionFlash: 0.06
   },
 
   /* ================================================================== */
@@ -549,30 +1165,260 @@ export const settings = {
     tornadoRoughness: 0.17,
     tornadoLean: 0.55,
     burstIntensity: 1.5,
-    explosionShake: 0.42,
-    explosionFlash: 0.2
+    explosionShake: 0.14,
+    explosionFlash: 0.08
+  },
+
+  /* ================================================================== */
+  /* HOLY — light staff (editor + VFX colors; path ability = wind pool)   */
+  /* ================================================================== */
+  holy: {
+    speed: 13.0,
+    lifetime: 2.5,
+    ribbonCount: 3,
+    ribbonWidth: 2.0,
+    ribbonOpacity: 0.95,
+    ribbonLength: 22.0,
+    spiralRadius: 0.95,
+    sheetTwist: 1.2,
+    rotationSpeed: 4.5,
+    vortexStrength: 1.2,
+    swirlSpeed: 1.8,
+    filamentCount: 28,
+    filamentSharpness: 0.6,
+    turbulence: 0.55,
+    haze: 0.28,
+    noiseStrength: 0.55,
+    noiseFrequency: 0.85,
+    distortion: 0.06,
+    fresnel: 1.5,
+    opacity: 0.7,
+    glow: 1.35,
+    colorInner: '#fff8e8',
+    colorOuter: '#ffe08a',
+    leafCount: 24,
+    leafSize: 0.05,
+    leafSpin: 3.5,
+    leafLifetime: 2.2,
+    dustAmount: 1.4,
+    dustSize: 0.05,
+    dustRate: 120,
+    lightIntensity: 14,
+    lightRadius: 10,
+    lightColor: '#ffe9a8',
+    tornadoHeight: 7.5,
+    tornadoRadius: 1.8,
+    tornadoDuration: 1.4,
+    tornadoNeck: 0.22,
+    tornadoShells: 3,
+    tornadoRoughness: 0.12,
+    tornadoLean: 0.4,
+    burstIntensity: 1.6,
+    explosionShake: 0.12,
+    explosionFlash: 0.12
+  },
+
+  /* ================================================================== */
+  /* ARCANE — void / warp staff (editor; path ability = wind pool)        */
+  /* ================================================================== */
+  arcane: {
+    speed: 14.5,
+    lifetime: 2.3,
+    ribbonCount: 4,
+    ribbonWidth: 1.9,
+    ribbonOpacity: 0.92,
+    ribbonLength: 23.0,
+    spiralRadius: 1.1,
+    sheetTwist: 1.7,
+    rotationSpeed: 6.2,
+    vortexStrength: 1.85,
+    swirlSpeed: 2.6,
+    filamentCount: 32,
+    filamentSharpness: 0.58,
+    turbulence: 0.95,
+    haze: 0.3,
+    noiseStrength: 0.8,
+    noiseFrequency: 1.05,
+    distortion: 0.1,
+    fresnel: 1.4,
+    opacity: 0.65,
+    glow: 1.2,
+    colorInner: '#f0e0ff',
+    colorOuter: '#9b5cff',
+    leafCount: 30,
+    leafSize: 0.05,
+    leafSpin: 5.0,
+    leafLifetime: 2.3,
+    dustAmount: 1.8,
+    dustSize: 0.05,
+    dustRate: 160,
+    lightIntensity: 12,
+    lightRadius: 9,
+    lightColor: '#c090ff',
+    tornadoHeight: 8.0,
+    tornadoRadius: 2.0,
+    tornadoDuration: 1.5,
+    tornadoNeck: 0.18,
+    tornadoShells: 3,
+    tornadoRoughness: 0.2,
+    tornadoLean: 0.5,
+    burstIntensity: 1.7,
+    explosionShake: 0.14,
+    explosionFlash: 0.088
   }
 };
 
-/** Element ids in selection order (keys 1-4). */
-export const ELEMENTS = ['fire', 'water', 'earth', 'wind'];
+/**
+ * Product **staff weapon** ids in hotbar order (keys 1–6).
+ * Product language = weapons (not free “elements”).
+ * Path-cast abilities still pool as fire|water|earth|wind — see ELEMENT_ABILITY.
+ * HUD / staff labels: ELEMENT_META ≡ WEAPON_STAFF_META.
+ * Full T0 catalog weapons: docs/T0_WEAPON_PLAY_STACK_SSOT.md
+ */
+export const ELEMENTS = ['fire', 'storm', 'ice', 'nature', 'holy', 'arcane'];
+
+/** Alias — prefer this name in new code (same array as ELEMENTS). */
+export const WEAPON_STAFF_IDS = ELEMENTS;
+
+/**
+ * Staff weapon id → AbilityManager path pool (Fire/Water/Earth/Wind ability classes).
+ * Holy + arcane reuse the wind path mesh until dedicated abilities ship.
+ */
+export const ELEMENT_ABILITY = Object.freeze({
+  fire: 'fire',
+  storm: 'wind',
+  ice: 'water',
+  nature: 'earth',
+  holy: 'wind',
+  arcane: 'wind'
+});
+
+/** @param {string} element product staff weapon or legacy id */
+export function abilityKeyForElement(element) {
+  if (!element) return 'fire';
+  if (ELEMENT_ABILITY[element]) return ELEMENT_ABILITY[element];
+  // Legacy ids still used by older skills / catalogs
+  if (element === 'water' || element === 'frost') return 'water';
+  if (element === 'earth') return 'earth';
+  if (element === 'wind' || element === 'lightning') return 'wind';
+  if (element === 'fire') return 'fire';
+  return ELEMENT_ABILITY[element] || 'wind';
+}
+
+/** @param {string} weaponId staff weapon id (fire…arcane) or legacy element */
+export function abilityKeyForWeapon(weaponId) {
+  return abilityKeyForElement(weaponId);
+}
+
+/**
+ * Live settings block for a staff weapon (editor + ability config).
+ * ice→water, storm→wind, nature→earth; holy/arcane own blocks.
+ */
+export function settingsForElement(element) {
+  if (element === 'ice' || element === 'water' || element === 'frost') return settings.water;
+  if (element === 'storm' || element === 'wind' || element === 'lightning') return settings.wind;
+  if (element === 'nature' || element === 'earth') return settings.earth;
+  if (element === 'holy') return settings.holy;
+  if (element === 'arcane') return settings.arcane;
+  if (element === 'fire') return settings.fire;
+  return settings.fire;
+}
+
+/** @param {string} weaponId staff weapon id */
+export function settingsForWeapon(weaponId) {
+  return settingsForElement(weaponId);
+}
 
 /** Interaction modes, in toggle order (key M). */
 export const MODES = ['casting', 'walk'];
 
 /** Presentation metadata for the HUD's mode switch. */
 export const MODE_META = {
-  casting: { label: 'Cast', glyph: '✦', hint: 'Casting mode', blurb: 'Draw a path. Release to cast.' },
-  walk: { label: 'Walk', glyph: '◎', hint: 'Walk mode', blurb: 'Draw a path. Release to ride it.' }
+  casting: {
+    label: 'Cast',
+    glyph: 'C',
+    hint: 'Staff weapon path cast',
+    blurb: 'Draw path to staff weapon · 1-6 staffs · M walk'
+  },
+  walk: {
+    label: 'Surf',
+    glyph: 'S',
+    hint: 'Windsurf freeride',
+    blurb: 'Space deploy · path = course · WASD boat · 1-6 weapon skills on board'
+  }
 };
 
-/** Presentation metadata for the HUD. */
+/**
+ * Staff weapon presentation (Warlords brands) — product = weapons, not free elements.
+ * Product ids: fire · storm · ice · nature · holy · arcane.
+ * Same object as WEAPON_STAFF_META.
+ */
 export const ELEMENT_META = {
-  fire: { label: 'Fire', accent: '#ff6a1a', glyph: '🜂', hint: 'Firebending' },
-  water: { label: 'Water', accent: '#31b6ff', glyph: '🜄', hint: 'Waterbending' },
-  earth: { label: 'Earth', accent: '#b98a4d', glyph: '🜃', hint: 'Earthbending' },
-  wind: { label: 'Air', accent: '#c9f0ff', glyph: '🜁', hint: 'Airbending' }
+  fire: {
+    label: 'Fire Staff',
+    short: 'Fire',
+    accent: '#ff6a1a',
+    /** Latin short code for text UI; SVG sigils live in glyphs.js */
+    glyph: 'F',
+    hint: '1 - Fire staff weapon',
+    staffWeaponId: 'staffFire',
+    staffLabel: 'Fire Staff',
+    kind: 'weapon'
+  },
+  storm: {
+    label: 'Storm Staff',
+    short: 'Storm',
+    accent: '#9fdcff',
+    glyph: 'S',
+    hint: '2 - Storm staff weapon',
+    staffWeaponId: 'staffStorm',
+    staffLabel: 'Storm Staff',
+    kind: 'weapon'
+  },
+  ice: {
+    label: 'Ice Staff',
+    short: 'Ice',
+    accent: '#31b6ff',
+    glyph: 'I',
+    hint: '3 - Ice staff weapon',
+    staffWeaponId: 'staffIce',
+    staffLabel: 'Ice Staff',
+    kind: 'weapon'
+  },
+  nature: {
+    label: 'Nature Staff',
+    short: 'Nature',
+    accent: '#6bbf4a',
+    glyph: 'N',
+    hint: '4 - Nature staff weapon',
+    staffWeaponId: 'staffNature',
+    staffLabel: 'Nature Staff',
+    kind: 'weapon'
+  },
+  holy: {
+    label: 'Holy Staff',
+    short: 'Holy',
+    accent: '#ffe08a',
+    glyph: 'H',
+    hint: '5 - Holy staff weapon',
+    staffWeaponId: 'staffHoly',
+    staffLabel: 'Holy Staff',
+    kind: 'weapon'
+  },
+  arcane: {
+    label: 'Arcane Staff',
+    short: 'Arcane',
+    accent: '#b070ff',
+    glyph: 'A',
+    hint: '6 - Arcane staff weapon',
+    staffWeaponId: 'staffArcane',
+    staffLabel: 'Arcane Staff',
+    kind: 'weapon'
+  }
 };
+
+/** Alias — prefer in new HUD / agent code */
+export const WEAPON_STAFF_META = ELEMENT_META;
 
 /** Immutable snapshot used by "Reset to defaults" and the preset system. */
 export const DEFAULT_SETTINGS = structuredClone(settings);

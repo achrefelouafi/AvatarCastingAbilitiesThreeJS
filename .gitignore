@@ -134,3 +134,20 @@ dist
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnp.*
+.vercel
+.env*
+
+# Author multipacks (regen via scripts/* â€” do not ship in Vercel)
+public/models/vfx/**/*_src.glb
+public/models/vfx/**/*_src.gltf
+
+# Duplicate override mirror (runtime SSOT is public/skills/production)
+/skills/
+
+# Large local weapon sources until R2 (keep on disk for lab)
+public/models/weapons/t0-flintlock.glb
+
+
+# >100MB — keep local / CDN later
+public/models/fish/species/rare/ocean_creature.glb
+
